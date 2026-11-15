@@ -162,7 +162,13 @@ export const createInvestmentAccounts = authenticatedActionClient
           (
             await tx
               .insert(schema.accounts)
-              .values({ name: 'Interactive Brokers', category: 'investment' })
+              .values({
+                name:
+                  new Set(integrationAccounts.map((item) => item.externalId)).size > 1
+                    ? `Interactive Brokers ${externalId}`
+                    : 'Interactive Brokers',
+                category: 'investment',
+              })
               .returning({ id: schema.accounts.id })
           )[0].id;
         const subaccounts = await tx
