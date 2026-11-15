@@ -1,7 +1,7 @@
 'use server';
 
 import { addSeconds, subDays } from 'date-fns';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, getTableColumns } from 'drizzle-orm';
 import { revalidatePath } from 'next/cache';
 import { cookies, headers } from 'next/headers';
 import { after } from 'next/server';
@@ -122,36 +122,49 @@ export const connectIbkr = authenticatedActionClient
 
 /**
  * Creates an investment account for each IBKR account of the integration, with a subaccount per
- * unlinked currency, and links them.
+ * unlinked currency, and links them. When a currency of the IBKR account is already linked, the
+ * new subaccounts go to its account instead.
  */
 export const createInvestmentAccounts = authenticatedActionClient
   .inputSchema(z.uuid())
   .action(async ({ parsedInput: integrationId, ctx }) => {
     await ctx.db.rls(async (tx) => {
-      const [unlinked, currencies] = await Promise.all([
-        tx.query.integrationAccounts.findMany({
-          where: and(
-            eq(schema.integrationAccounts.integrationId, integrationId),
-            isNull(schema.integrationAccounts.subaccountId),
-          ),
-        }),
+      const [integrationAccounts, currencies] = await Promise.all([
+        tx
+          .select({
+            ...getTableColumns(schema.integrationAccounts),
+            accountId: schema.subaccounts.accountId,
+          })
+          .from(schema.integrationAccounts)
+          .leftJoin(
+            schema.subaccounts,
+            eq(schema.subaccounts.id, schema.integrationAccounts.subaccountId),
+          )
+          .where(eq(schema.integrationAccounts.integrationId, integrationId)),
         tx.select({ id: schema.currencies.id }).from(schema.currencies),
       ]);
       // Subaccounts can only have the app's currencies
       const supported = new Set(currencies.map((currency) => currency.id));
       const accounts = Map.groupBy(
-        unlinked.filter((account) => supported.has(account.currency)),
+        integrationAccounts.filter(
+          (account) => !account.subaccountId && supported.has(account.currency),
+        ),
         (account) => account.externalId,
       );
       if (!accounts.size) {
         throw new UserError('Every IBKR currency the app supports is already linked.');
       }
 
-      for (const items of accounts.values()) {
-        const [{ id: accountId }] = await tx
-          .insert(schema.accounts)
-          .values({ name: 'Interactive Brokers', category: 'investment' })
-          .returning({ id: schema.accounts.id });
+      for (const [externalId, items] of accounts) {
+        const accountId =
+          integrationAccounts.find((item) => item.externalId === externalId && item.accountId)
+            ?.accountId ??
+          (
+            await tx
+              .insert(schema.accounts)
+              .values({ name: 'Interactive Brokers', category: 'investment' })
+              .returning({ id: schema.accounts.id })
+          )[0].id;
         const subaccounts = await tx
           .insert(schema.subaccounts)
           .values(

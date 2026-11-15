@@ -191,28 +191,104 @@ export const ibkrFlexProvider = {
       const { subaccountId, userId } = account;
       const warnings = failedWindowWarning ? [failedWindowWarning] : [];
 
-      const siblings = await tx
-        .select({
-          currency: schema.integrationAccounts.currency,
-          subaccountId: schema.integrationAccounts.subaccountId,
-        })
-        .from(schema.integrationAccounts)
-        .where(
-          and(
-            eq(schema.integrationAccounts.integrationId, account.integrationId),
-            eq(schema.integrationAccounts.externalId, account.externalId),
+      const [siblings, currencies] = await Promise.all([
+        tx
+          .select({
+            currency: schema.integrationAccounts.currency,
+            subaccountId: schema.integrationAccounts.subaccountId,
+          })
+          .from(schema.integrationAccounts)
+          .where(
+            and(
+              eq(schema.integrationAccounts.integrationId, account.integrationId),
+              eq(schema.integrationAccounts.externalId, account.externalId),
+            ),
+          ),
+        tx.select({ id: schema.currencies.id }).from(schema.currencies),
+      ]);
+      const supported = new Set(currencies.map((item) => item.id));
+
+      // Connecting reads the currencies of the last week's Cash Report, so older ones show up here.
+      // They get a subaccount next to this one, and the next sync imports them.
+      const missing = [
+        ...new Set([
+          ...statements.flatMap((item) => [
+            ...Object.keys(item.endingCash),
+            ...item.entries.map((entry) => entry.currency),
+          ]),
+          ...latest.positions.map((item) => item.security.currency),
+        ]),
+      ].filter(
+        (currency) =>
+          supported.has(currency) && !siblings.some((item) => item.currency === currency),
+      );
+      const added = missing.length
+        ? await tx
+            .insert(schema.integrationAccounts)
+            .values(
+              missing.map((currency) => ({
+                // The cron's transaction has no user session
+                userId,
+                integrationId: account.integrationId,
+                externalId: account.externalId,
+                identificationHash: getIbkrIdentificationHash(account.externalId, currency),
+                name: account.externalId,
+                currency,
+              })),
+            )
+            // A concurrent sync of another currency may have added it
+            .onConflictDoNothing()
+            .returning({
+              id: schema.integrationAccounts.id,
+              currency: schema.integrationAccounts.currency,
+            })
+        : [];
+      if (added.length) {
+        const [{ accountId }] = await tx
+          .select({ accountId: schema.subaccounts.accountId })
+          .from(schema.subaccounts)
+          .where(eq(schema.subaccounts.id, subaccountId));
+        const subaccounts = await tx
+          .insert(schema.subaccounts)
+          .values(
+            added.map((item) => ({
+              accountId,
+              name: item.currency.toUpperCase(),
+              currency: item.currency,
+            })),
+          )
+          .returning({ id: schema.subaccounts.id, currency: schema.subaccounts.currency });
+        await Promise.all(
+          added.map((item) =>
+            tx
+              .update(schema.integrationAccounts)
+              .set({
+                subaccountId: subaccounts.find(
+                  (subaccount) => subaccount.currency === item.currency,
+                )!.id,
+                linkedAt: new Date(),
+              })
+              .where(eq(schema.integrationAccounts.id, item.id)),
           ),
         );
-      const linkedCurrencies = new Set(
-        siblings.flatMap((item) => (item.subaccountId ? item.currency : [])),
-      );
+        added.forEach((item) =>
+          warnings.push(
+            `Added a ${item.currency.toUpperCase()} subaccount for the IBKR account ${account.externalId}. The next sync imports its history.`,
+          ),
+        );
+      }
+
+      const linkedCurrencies = new Set([
+        ...siblings.flatMap((item) => (item.subaccountId ? item.currency : [])),
+        ...added.map((item) => item.currency),
+      ]);
       const skipped = Map.groupBy(
         entries.filter((entry) => !linkedCurrencies.has(entry.currency)),
         (entry) => entry.currency,
       );
       skipped.forEach((items, currency) =>
         warnings.push(
-          `Skipped ${items.length} IBKR rows in ${currency.toUpperCase()}, which isn't linked to a subaccount.`,
+          `Skipped ${items.length} IBKR rows in ${currency.toUpperCase()}, ${supported.has(currency) ? "which isn't linked to a subaccount" : "which the app doesn't support"}.`,
         ),
       );
       const unsupportedCount = statements.reduce((sum, item) => sum + item.unsupportedCount, 0);

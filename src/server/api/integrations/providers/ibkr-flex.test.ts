@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fetchFlexStatement, FlexStatement, IbkrFlexError } from '@/lib/ibkr-flex';
 import type { DbTx } from '@/server/db';
 
-import { ibkrFlexProvider } from './ibkr-flex';
+import { getIbkrIdentificationHash, ibkrFlexProvider } from './ibkr-flex';
 import type { LinkedIntegrationAccount } from '../providers';
 
 vi.mock('server-only', () => ({}));
@@ -22,22 +22,22 @@ vi.mock('../sync', () => ({
   linkTransactions: vi.fn(),
 }));
 
-/** A query builder whose queries return no rows, recording the values of the updates */
-function fakeDb() {
-  const updates: unknown[] = [];
+/** A query builder whose queries return the given rows in order, then none */
+function fakeDb(results: unknown[][] = []) {
+  const calls: Record<string, unknown[]> = { values: [], set: [] };
   const db: object = new Proxy(
     {},
     {
       get: (_, key) =>
         key === 'then'
-          ? (resolve: (rows: unknown[]) => void) => resolve([])
+          ? (resolve: (rows: unknown[]) => void) => resolve(results.shift() ?? [])
           : (...args: unknown[]) => {
-              if (key === 'set') updates.push(args[0]);
+              calls[key as string]?.push(args[0]);
               return db;
             },
     },
   );
-  return { db, updates };
+  return { db, calls };
 }
 
 const statement: FlexStatement = {
@@ -82,7 +82,7 @@ describe('ibkrFlexProvider.sync', () => {
       );
 
     const write = await ibkrFlexProvider.sync(account);
-    const { db, updates } = fakeDb();
+    const { db, calls } = fakeDb();
     const result = await write(db as DbTx);
 
     expect(vi.mocked(fetchFlexStatement).mock.calls.map(([, , range]) => range)).toEqual([
@@ -92,7 +92,65 @@ describe('ibkrFlexProvider.sync', () => {
     expect(result.warning).toBe(
       "Couldn't download the IBKR history from 2024-11-16 to 2025-11-15. The next sync tries again. IBKR: Statement could not be generated at this time. Please try again shortly. (code 1001)",
     );
-    expect(updates).toContainEqual({ syncedFrom: '2025-11-16' });
+    expect(calls.set).toContainEqual({ syncedFrom: '2025-11-16' });
+  });
+
+  it('adds a linked subaccount for a currency the Cash Report missed', async () => {
+    vi.mocked(fetchFlexStatement).mockResolvedValueOnce([
+      {
+        ...statement,
+        dateOpened: new Date('2025-12-01'),
+        endingCash: { huf: 1000 },
+        entries: [
+          {
+            externalRef: 'ibkr_cash_1',
+            currency: 'gbp',
+            type: 'dividend',
+            amount: 12,
+            date: new Date('2026-11-10'),
+            description: 'Dividend',
+            trade: null,
+          },
+          {
+            externalRef: 'ibkr_cash_2',
+            currency: 'xau',
+            type: 'interest',
+            amount: 1,
+            date: new Date('2026-11-10'),
+            description: 'Interest',
+            trade: null,
+          },
+        ],
+      },
+    ]);
+
+    const write = await ibkrFlexProvider.sync(account);
+    const { db, calls } = fakeDb([
+      [{ currency: 'huf', subaccountId: 'subaccount' }],
+      [{ id: 'huf' }, { id: 'gbp' }],
+      [{ id: 'integration-account-gbp', currency: 'gbp' }],
+      [{ accountId: 'account' }],
+      [{ id: 'subaccount-gbp', currency: 'gbp' }],
+    ]);
+    const result = await write(db as DbTx);
+
+    expect(calls.values.slice(0, 2)).toEqual([
+      [
+        {
+          userId: 'user',
+          integrationId: 'integration',
+          externalId: 'U20902729',
+          identificationHash: getIbkrIdentificationHash('U20902729', 'gbp'),
+          name: 'U20902729',
+          currency: 'gbp',
+        },
+      ],
+      [{ accountId: 'account', name: 'GBP', currency: 'gbp' }],
+    ]);
+    expect(calls.set[0]).toEqual({ subaccountId: 'subaccount-gbp', linkedAt: expect.any(Date) });
+    expect(result.warning).toBe(
+      "Added a GBP subaccount for the IBKR account U20902729. The next sync imports its history. Skipped 1 IBKR rows in XAU, which the app doesn't support.",
+    );
   });
 
   it('fails when the latest window fails', async () => {
