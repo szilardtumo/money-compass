@@ -196,52 +196,57 @@ export function addMarketValue(
  */
 export async function revalueSubaccount(subaccountId: string) {
   const { admin } = await getAdminDb();
-  const [subaccount] = await admin
-    .select({ currency: schema.subaccounts.currency, userId: schema.accounts.userId })
-    .from(schema.subaccounts)
-    .innerJoin(schema.accounts, eq(schema.accounts.id, schema.subaccounts.accountId))
-    .where(eq(schema.subaccounts.id, subaccountId));
-  const entries = await getInvestmentEntries(admin, subaccountId);
-  const securityIds = [
-    ...new Set(entries.flatMap((entry) => ('trade' in entry ? entry.trade.securityId : []))),
-  ];
-
-  const p = schema.securityPrices;
-  const closes = securityIds.length
-    ? await admin
-        .select({ securityId: p.securityId, date: p.date, close: p.close, currency: p.currency })
-        .from(p)
-        .innerJoin(schema.securities, eq(schema.securities.id, p.securityId))
-        .where(
-          and(
-            inArray(p.securityId, securityIds),
-            // Unpriced securities are valued at the broker's prices only
-            or(eq(schema.securities.priceStatus, 'priced'), ne(p.source, 'yahoo')),
-          ),
-        )
-        .orderBy(asc(p.date))
-    : [];
-  const foreignCurrencies = [
-    ...new Set(closes.map((item) => item.currency).filter((item) => item !== subaccount.currency)),
-  ];
-  const fx = foreignCurrencies.length
-    ? await fetchFxSeries(
-        subaccount.currency,
-        foreignCurrencies,
-        min(entries.map((entry) => entry.startedDate)),
-      )
-    : undefined;
-
-  const valuations = valuePortfolio({
-    entries,
-    closes,
-    currency: subaccount.currency,
-    fx,
-    to: toIsoDate(new Date()),
-  });
-
-  const v = schema.portfolioValuations;
   await admin.transaction(async (tx) => {
+    // The sync and the cron can revalue a subaccount at once. Reading after the lock makes the run
+    // that saw the latest transactions write last.
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${subaccountId}))`);
+    const [subaccount] = await tx
+      .select({ currency: schema.subaccounts.currency, userId: schema.accounts.userId })
+      .from(schema.subaccounts)
+      .innerJoin(schema.accounts, eq(schema.accounts.id, schema.subaccounts.accountId))
+      .where(eq(schema.subaccounts.id, subaccountId));
+    const entries = await getInvestmentEntries(tx, subaccountId);
+    const securityIds = [
+      ...new Set(entries.flatMap((entry) => ('trade' in entry ? entry.trade.securityId : []))),
+    ];
+
+    const p = schema.securityPrices;
+    const closes = securityIds.length
+      ? await tx
+          .select({ securityId: p.securityId, date: p.date, close: p.close, currency: p.currency })
+          .from(p)
+          .innerJoin(schema.securities, eq(schema.securities.id, p.securityId))
+          .where(
+            and(
+              inArray(p.securityId, securityIds),
+              // Unpriced securities are valued at the broker's prices only
+              or(eq(schema.securities.priceStatus, 'priced'), ne(p.source, 'yahoo')),
+            ),
+          )
+          .orderBy(asc(p.date))
+      : [];
+    const foreignCurrencies = [
+      ...new Set(
+        closes.map((item) => item.currency).filter((item) => item !== subaccount.currency),
+      ),
+    ];
+    const fx = foreignCurrencies.length
+      ? await fetchFxSeries(
+          subaccount.currency,
+          foreignCurrencies,
+          min(entries.map((entry) => entry.startedDate)),
+        )
+      : undefined;
+
+    const valuations = valuePortfolio({
+      entries,
+      closes,
+      currency: subaccount.currency,
+      fx,
+      to: toIsoDate(new Date()),
+    });
+
+    const v = schema.portfolioValuations;
     await tx
       .delete(v)
       .where(
