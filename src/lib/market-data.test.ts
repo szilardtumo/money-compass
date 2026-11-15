@@ -43,6 +43,38 @@ describe('fetchDailyCloses', () => {
     ]);
   });
 
+  it('undoes the split adjustment of the closes before each split', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        Response.json({
+          chart: {
+            result: [
+              {
+                meta: { currency: 'USD', gmtoffset: -14400 },
+                // 2024-06-07, 2024-06-10 and 2024-06-11 13:30 UTC
+                timestamp: [1717767000, 1718026200, 1718112600],
+                events: {
+                  splits: {
+                    1718026200: { date: 1718026200, numerator: 10, denominator: 1 },
+                    1718112600: { date: 1718112600, numerator: 1, denominator: 4 },
+                  },
+                },
+                indicators: { quote: [{ close: [120.89, 121.79, 120.91] }] },
+              },
+            ],
+          },
+        }),
+      ),
+    );
+
+    expect(await fetchDailyCloses('NVDA', new Date('2024-06-07'))).toEqual([
+      { date: '2024-06-07', close: 302.225, currency: 'usd' },
+      { date: '2024-06-10', close: 30.4475, currency: 'usd' },
+      { date: '2024-06-11', close: 120.91, currency: 'usd' },
+    ]);
+  });
+
   it('returns null for a symbol Yahoo does not know', async () => {
     vi.stubGlobal(
       'fetch',

@@ -27,6 +27,9 @@ interface YahooChart {
       | {
           meta: { currency: string; gmtoffset: number };
           timestamp?: number[];
+          events?: {
+            splits?: Record<string, { date: number; numerator: number; denominator: number }>;
+          };
           indicators: { quote: { close?: (number | null)[] }[] };
         }[]
       | null;
@@ -51,6 +54,7 @@ export async function fetchDailyCloses(
     period1: String(Math.floor(from.getTime() / 1000)),
     period2: String(Math.floor(Date.now() / 1000)),
     interval: '1d',
+    events: 'split',
   });
   const response = await fetch(
     `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(quoteSymbol)}?${params}`,
@@ -67,17 +71,29 @@ export async function fetchDailyCloses(
   const { currency, gmtoffset } = result.meta;
   const isPence = currency === 'GBp' || currency === 'GBX';
   const closes = result.indicators.quote[0]?.close ?? [];
+  // The timestamp is the session's start, so the exchange's offset gives its local date
+  const toDate = (timestamp: number) =>
+    new Date((timestamp + gmtoffset) * 1000).toISOString().slice(0, 10);
+  const splits = Object.values(result.events?.splits ?? {}).map((split) => ({
+    date: toDate(split.date),
+    ratio: split.numerator / split.denominator,
+  }));
 
   return (result.timestamp ?? []).flatMap((timestamp, index) => {
     const close = closes[index];
     if (close == null) {
       return [];
     }
+    const date = toDate(timestamp);
+    // Yahoo adjusts closes for later splits, but trade quantities are as traded
+    const ratio = splits.reduce(
+      (product, split) => (date < split.date ? product * split.ratio : product),
+      1,
+    );
     return {
-      // The timestamp is the session's start, so the exchange's offset gives its local date
-      date: new Date((timestamp + gmtoffset) * 1000).toISOString().slice(0, 10),
+      date,
       // Yahoo sends 32-bit floats, so 168.06 arrives as 168.05999755859375
-      close: Number((isPence ? close / 100 : close).toPrecision(7)),
+      close: Number(((isPence ? close / 100 : close) * ratio).toPrecision(7)),
       currency: isPence ? 'gbp' : currency.toLowerCase(),
     };
   });
