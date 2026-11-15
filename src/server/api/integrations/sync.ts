@@ -9,6 +9,8 @@ import { IntegrationAccount } from '@/lib/types/integrations.types';
 import { DbClient, DbTx, schema } from '@/server/db';
 
 import { integrationProviders } from './providers';
+import { updateSecurityPrices } from '../investments/prices';
+import { revalueSubaccount } from '../investments/valuation';
 
 /**
  * Inserts a correction, so the subaccount's balance ends at `target` once the `pending` amount of the
@@ -116,7 +118,7 @@ export async function syncAccount(
 
   try {
     const write = await provider.sync({ ...account, subaccountId, linkedAt });
-    await transaction(async (tx) => {
+    const { importedCount } = await transaction(async (tx) => {
       // Waits for a concurrent sync of the account, so the writes below see its correction
       await tx
         .select({ id: schema.integrationAccounts.id })
@@ -131,7 +133,16 @@ export async function syncAccount(
         .set({ lastSyncedAt: new Date(), syncCount: syncCount + 1 })
         .where(eq(schema.integrationAccounts.id, account.id));
       await log(tx, result);
+      return result;
     });
+
+    // The holdings are valued from the stored valuations, which would otherwise wait for the
+    // morning job. A failure here leaves that job to catch up and doesn't fail the sync.
+    if (importedCount) {
+      await updateSecurityPrices({ subaccountId })
+        .then(() => revalueSubaccount(subaccountId))
+        .catch((error) => console.error('Failed to revalue after the sync:', error));
+    }
   } catch (error) {
     const revoked = provider.isRevokedError(error);
     await transaction(async (tx) => {
