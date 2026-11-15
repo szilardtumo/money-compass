@@ -334,7 +334,10 @@ export const ibkrFlexProvider = {
               completedDate: entry.date,
               description: entry.description,
               type: entry.type,
-              bankData: entry.isin ? { isin: entry.isin } : null,
+              bankData:
+                entry.isin || entry.actionId
+                  ? { isin: entry.isin ?? undefined, actionId: entry.actionId }
+                  : null,
               dataSource: 'integration' as const,
               subaccountId,
               userId,

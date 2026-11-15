@@ -37,6 +37,13 @@ describe('parseFlexStatement', () => {
     expect(isins).toEqual(['US0378331005', 'US0378331005']);
   });
 
+  it("keeps a corporate action's ID", () => {
+    expect(statement.entries.find((entry) => entry.type === 'split')).toMatchObject({
+      externalRef: 'ibkr_ca_800006',
+      actionId: '600001',
+    });
+  });
+
   it('maps the first trade to a buy with its trade row', () => {
     expect(statement.entries[0]).toEqual({
       externalRef: 'ibkr_trade_700001',

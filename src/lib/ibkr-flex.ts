@@ -89,6 +89,8 @@ export interface FlexEntry {
   trade: { security: FlexSecurity; quantity: number; price: number } | null;
   /** The security a cash row is about, like a dividend's */
   isin?: string | null;
+  /** IBKR's ID of a corporate action, shared by its rows, like the two legs of a reverse split */
+  actionId?: string;
 }
 
 export interface FlexStatement {
@@ -235,6 +237,7 @@ function readStatement(statement: Record<string, unknown>): FlexStatement {
       date: toDate(row.reportDate || row.dateTime),
       description: row.description,
       trade: { security: toSecurity(row), quantity, price: 0 },
+      actionId: row.actionID,
     });
   }
 
