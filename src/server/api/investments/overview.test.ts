@@ -5,6 +5,7 @@ import { InvestmentEntry } from '@/lib/types/investments.types';
 import {
   BrokerSubaccount,
   DividendPayment,
+  getReturns,
   groupDividends,
   Holding,
   isPriceStale,
@@ -201,6 +202,21 @@ describe('toReturnFlows', () => {
     expect(toReturnFlows([{ date: '2026-11-15', value: 0, netInvested: 0 }], '2026-01-01')).toEqual(
       [{ date: new Date('2026-11-15'), amount: 0 }],
     );
+  });
+});
+
+describe('getReturns', () => {
+  it('returns the gain of the first days of a year without annualizing it', () => {
+    // 1000 deposited on December 31 is worth 1037 on January 2
+    const history = [
+      { date: '2025-12-31', value: 1000, netInvested: 1000 },
+      { date: '2026-01-01', value: 1010, netInvested: 1000 },
+      { date: '2026-01-02', value: 1037, netInvested: 1000 },
+    ];
+    const returns = getReturns(history, new Date('2026-01-02T12:00:00Z'));
+    expect(returns['1Y']).toBeCloseTo(0.037, 8);
+    expect(returns.YTD).toBeCloseTo(0.037, 8);
+    expect(returns.All).toBeCloseTo(0.037, 8);
   });
 });
 

@@ -291,7 +291,10 @@ export interface DividendSummary {
 
 export const RETURN_RANGES = ['1Y', 'YTD', 'All'] as const;
 
-/** Annual money-weighted returns, like 0.1 for 10%, or null when the flows have none */
+/**
+ * Money-weighted returns, like 0.1 for 10%, or null when the flows have none. Annual over a year or
+ * more, and of the period itself over less.
+ */
 export type Returns = Record<(typeof RETURN_RANGES)[number], number | null>;
 
 export interface PortfolioReturns {

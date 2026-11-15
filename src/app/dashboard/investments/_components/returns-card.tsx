@@ -24,7 +24,9 @@ export async function ReturnsCard() {
       <CardHeader>
         <CardTitle>Returns</CardTitle>
         <CardDescription>
-          Money-weighted and annualized. Deposits and withdrawals don&apos;t count as gains.
+          Money-weighted. Periods of a year or more are annualized. YTD and accounts younger than a
+          year show the return over the period itself. Deposits and withdrawals don&apos;t count as
+          gains.
         </CardDescription>
       </CardHeader>
       <CardContent>
