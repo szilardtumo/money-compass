@@ -13,9 +13,11 @@ import { getAdminDb, schema } from '@/server/db';
  * price when that is older. A security Yahoo doesn't know is marked unpriced, unless it already
  * has Yahoo prices. Then it counts as failed. A failed fetch writes nothing for its security.
  *
+ * @param options.subaccountId Limits the run to the securities traded in this subaccount. Only its
+ * own trades then decide what is fetched.
  * @returns The number of securities whose fetch failed
  */
-export async function updateSecurityPrices() {
+export async function updateSecurityPrices({ subaccountId }: { subaccountId?: string } = {}) {
   const { admin } = await getAdminDb();
   const t = schema.transactions;
   const trades = schema.investmentTrades;
@@ -29,6 +31,7 @@ export async function updateSecurityPrices() {
     })
     .from(trades)
     .innerJoin(t, eq(t.id, trades.transactionId))
+    .where(subaccountId ? eq(t.subaccountId, subaccountId) : undefined)
     .groupBy(trades.securityId, t.subaccountId)
     .as('positions');
   const securities = await admin
