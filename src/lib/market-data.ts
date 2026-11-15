@@ -79,10 +79,13 @@ export async function fetchDailyCloses(
     ratio: split.numerator / split.denominator,
   }));
 
-  return (result.timestamp ?? []).flatMap((timestamp, index) => {
+  // Yahoo can send the live price and the close with the same date, and Postgres rejects an upsert
+  // that touches one row twice, so the last one wins
+  const byDate = new Map<string, DailyClose>();
+  (result.timestamp ?? []).forEach((timestamp, index) => {
     const close = closes[index];
     if (close == null) {
-      return [];
+      return;
     }
     const date = toDate(timestamp);
     // Yahoo adjusts closes for later splits, but trade quantities are as traded
@@ -90,13 +93,14 @@ export async function fetchDailyCloses(
       (product, split) => (date < split.date ? product * split.ratio : product),
       1,
     );
-    return {
+    byDate.set(date, {
       date,
       // Yahoo sends 32-bit floats, so 168.06 arrives as 168.05999755859375
       close: Number(((isPence ? close / 100 : close) * ratio).toPrecision(7)),
       currency: isPence ? 'gbp' : currency.toLowerCase(),
-    };
+    });
   });
+  return [...byDate.values()];
 }
 
 /**

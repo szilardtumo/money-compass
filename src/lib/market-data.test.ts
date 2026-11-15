@@ -75,6 +75,30 @@ describe('fetchDailyCloses', () => {
     ]);
   });
 
+  it('keeps the last close of a date Yahoo sends twice', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        Response.json({
+          chart: {
+            result: [
+              {
+                meta: { currency: 'EUR', gmtoffset: 3600 },
+                // 2026-11-13 08:00 UTC, then 15:30 UTC on the same day
+                timestamp: [1794556800, 1794583800],
+                indicators: { quote: [{ close: [140.1, 140.5] }] },
+              },
+            ],
+          },
+        }),
+      ),
+    );
+
+    expect(await fetchDailyCloses('VWCE.DE', new Date('2026-11-13'))).toEqual([
+      { date: '2026-11-13', close: 140.5, currency: 'eur' },
+    ]);
+  });
+
   it('returns null for a symbol Yahoo does not know', async () => {
     vi.stubGlobal(
       'fetch',
