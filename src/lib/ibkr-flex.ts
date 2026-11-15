@@ -23,6 +23,8 @@ const REVOKED_CODES = ['1012', '1013', '1014', '1015'];
 const TIMEOUT_MS = 60_000;
 // IBKR allows 10 requests a minute per token, so requests, polls included, are 6 seconds apart
 const REQUEST_INTERVAL_MS = 6_000;
+// IBKR blocks the token (code 1025) after too many failed SendRequests, so they are retried rarely
+const SEND_RETRY_DELAYS_MS = [15_000, 30_000];
 
 const ROW_ELEMENTS = new Set([
   'FlexStatement',
@@ -289,7 +291,7 @@ async function request(
 ) {
   const url = `${env.IBKR_FLEX_BASE_URL ?? DEFAULT_BASE_URL}/${endpoint}?${new URLSearchParams({ ...params, v: '3' })}`;
 
-  for (;;) {
+  for (let attempt = 0; ; attempt++) {
     await waitForRequestSlot(params.t);
     const response = await fetch(url, {
       headers: { 'User-Agent': 'money-compass' },
@@ -304,9 +306,16 @@ async function request(
     if (!code) {
       return document;
     }
-    if (!RETRY_CODES.includes(code) || Date.now() >= deadline) {
-      throw new IbkrFlexError(`IBKR: ${message} (code ${code})`, code);
+    const delay = endpoint === 'SendRequest' ? SEND_RETRY_DELAYS_MS[attempt] : 0;
+    if (!RETRY_CODES.includes(code) || delay === undefined || Date.now() + delay >= deadline) {
+      throw new IbkrFlexError(
+        code === '1025'
+          ? 'IBKR is blocking Flex requests for this token after too many failed attempts. Try again later. (code 1025)'
+          : `IBKR: ${message} (code ${code})`,
+        code,
+      );
     }
+    await new Promise((resolve) => setTimeout(resolve, delay));
   }
 }
 

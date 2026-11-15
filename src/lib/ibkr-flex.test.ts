@@ -109,6 +109,56 @@ describe('fetchFlexStatement', () => {
     ]);
   });
 
+  it('retries a failed SendRequest twice, 15 and then 30 seconds later', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      // A Response reads its body in macrotasks, which the fake timers would skip past
+      text: async () =>
+        flexResponse(
+          '<Status>Fail</Status><ErrorCode>1001</ErrorCode><ErrorMessage>Statement could not be generated at this time. Please try again shortly.</ErrorMessage>',
+        ),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = fetchFlexStatement('token-c', '123').catch((error) => error);
+    await vi.advanceTimersByTimeAsync(14_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(28_000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+
+    await vi.runAllTimersAsync();
+    expect(await result).toMatchObject({ code: '1001', revoked: false });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('stops at once when IBKR blocks the token', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(
+        new Response(
+          flexResponse(
+            '<Status>Fail</Status><ErrorCode>1025</ErrorCode><ErrorMessage>Too many failed attempts. Please review your configuration.</ErrorMessage>',
+          ),
+        ),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const error = await fetchFlexStatement('token-d', '123').catch((error) => error);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(error).toMatchObject({
+      message:
+        'IBKR is blocking Flex requests for this token after too many failed attempts. Try again later. (code 1025)',
+      code: '1025',
+      revoked: false,
+    });
+  });
+
   it('throws a revoked error when the token expired', async () => {
     vi.stubGlobal(
       'fetch',
