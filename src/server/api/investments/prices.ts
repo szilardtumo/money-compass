@@ -7,9 +7,10 @@ import { fetchDailyCloses, toQuoteSymbol } from '@/lib/market-data';
 import { getAdminDb, schema } from '@/server/db';
 
 /**
- * Saves Yahoo's daily closes of the traded securities. A security without Yahoo prices gets its
- * history since its first trade. A held one gets the last 7 days, or the days since its last price
- * when that is older. A security Yahoo doesn't know is marked unpriced. A failed fetch writes
+ * Saves Yahoo's daily closes of the traded securities. A security gets its history since its first
+ * trade when it has no Yahoo prices yet, or when that trade is over a week older than its first
+ * Yahoo price, like after a backfill. A held one gets the last 7 days, or the days since its last
+ * price when that is older. A security Yahoo doesn't know is marked unpriced. A failed fetch writes
  * nothing for its security.
  *
  * @returns The number of securities whose fetch failed
@@ -38,6 +39,7 @@ export async function updateSecurityPrices() {
       quoteSymbol: schema.securities.quoteSymbol,
       firstTradeDate: sql`min(${positions.firstTradeDate})`.mapWith(t.startedDate),
       isHeld: sql<boolean>`bool_or(${positions.quantity} <> 0)`,
+      firstPriceDate: sql`min(${prices.date})`.mapWith(prices.date),
       lastPriceDate: max(prices.date),
     })
     .from(schema.securities)
@@ -48,13 +50,17 @@ export async function updateSecurityPrices() {
   let failed = 0;
   const weekAgo = subDays(new Date(), 7);
   for (const security of securities) {
-    if (security.lastPriceDate && !security.isHeld) {
+    // The week leaves room for weekends and holidays between the first trade and the first close
+    const fromFirstTrade =
+      !security.lastPriceDate ||
+      security.firstTradeDate < subDays(new Date(security.firstPriceDate), 7);
+    if (!fromFirstTrade && !security.isHeld) {
       continue;
     }
     const quoteSymbol = security.quoteSymbol ?? toQuoteSymbol(security.symbol, security.exchange);
-    const from = security.lastPriceDate
-      ? min([new Date(security.lastPriceDate), weekAgo])
-      : security.firstTradeDate;
+    const from = fromFirstTrade
+      ? security.firstTradeDate
+      : min([new Date(security.lastPriceDate!), weekAgo]);
 
     try {
       const closes = quoteSymbol ? await fetchDailyCloses(quoteSymbol, from) : null;
