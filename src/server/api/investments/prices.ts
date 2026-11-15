@@ -10,8 +10,8 @@ import { getAdminDb, schema } from '@/server/db';
  * Saves Yahoo's daily closes of the traded securities. A security gets its history since its first
  * trade when it has no Yahoo prices yet, or when that trade is over a week older than its first
  * Yahoo price, like after a backfill. A held one gets the last 7 days, or the days since its last
- * price when that is older. A security Yahoo doesn't know is marked unpriced. A failed fetch writes
- * nothing for its security.
+ * price when that is older. A security Yahoo doesn't know is marked unpriced, unless it already
+ * has Yahoo prices. Then it counts as failed. A failed fetch writes nothing for its security.
  *
  * @returns The number of securities whose fetch failed
  */
@@ -64,6 +64,10 @@ export async function updateSecurityPrices() {
 
     try {
       const closes = quoteSymbol ? await fetchDailyCloses(quoteSymbol, from) : null;
+      // Marking it unpriced would drop its stored Yahoo prices from the valuations
+      if (!closes && security.lastPriceDate) {
+        throw new Error('Yahoo found no prices, so the stored ones stay in use.');
+      }
       if (closes?.length) {
         await admin
           .insert(prices)
