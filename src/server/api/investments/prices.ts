@@ -1,7 +1,7 @@
 import 'server-only';
 
 import { min, subDays } from 'date-fns';
-import { and, eq, max, sql, sum } from 'drizzle-orm';
+import { and, eq, max, ne, sql, sum } from 'drizzle-orm';
 
 import { fetchDailyCloses, toQuoteSymbol } from '@/lib/market-data';
 import { getAdminDb, schema } from '@/server/db';
@@ -66,9 +66,13 @@ export async function updateSecurityPrices() {
           )
           .onConflictDoUpdate({
             target: [prices.securityId, prices.date],
-            set: { close: sql`excluded.close`, currency: sql`excluded.currency` },
-            // The broker's own prices stay
-            setWhere: eq(prices.source, 'yahoo'),
+            set: {
+              close: sql`excluded.close`,
+              currency: sql`excluded.currency`,
+              source: sql`excluded.source`,
+            },
+            // A close replaces the broker's end of day mark, but prices entered by hand stay
+            setWhere: ne(prices.source, 'manual'),
           });
       }
       await admin
