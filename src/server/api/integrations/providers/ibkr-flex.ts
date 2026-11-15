@@ -124,6 +124,7 @@ export const ibkrFlexProvider = {
     const today = new Date(toIsoDate(new Date()));
     const statements: FlexStatement[] = [];
     let syncedFrom = account.syncedFrom ? new Date(account.syncedFrom) : null;
+    let failedWindowWarning: string | null = null;
     if (syncedFrom) {
       const lastSyncedDay = new Date(toIsoDate(account.lastSyncedAt ?? today));
       statements.push(
@@ -138,8 +139,18 @@ export const ibkrFlexProvider = {
       !(syncedFrom && statements.length && syncedFrom <= statements[0].dateOpened)
     ) {
       const to = syncedFrom ? addDays(syncedFrom, -1) : today;
-      syncedFrom = addDays(to, 1 - WINDOW_DAYS);
-      statements.push(await fetchStatement(syncedFrom, to));
+      const from = addDays(to, 1 - WINDOW_DAYS);
+      try {
+        statements.push(await fetchStatement(from, to));
+      } catch (error) {
+        // The newer windows are imported, and the next sync continues from the oldest of them
+        if (!statements.length || !(error instanceof IbkrFlexError) || error.revoked) {
+          throw error;
+        }
+        failedWindowWarning = `Couldn't download the IBKR history from ${toIsoDate(from)} to ${toIsoDate(to)}. The next sync tries again. ${error.message}`;
+        break;
+      }
+      syncedFrom = from;
     }
 
     const [latest] = statements;
@@ -178,7 +189,7 @@ export const ibkrFlexProvider = {
 
     return async (tx) => {
       const { subaccountId, userId } = account;
-      const warnings: string[] = [];
+      const warnings = failedWindowWarning ? [failedWindowWarning] : [];
 
       const siblings = await tx
         .select({
