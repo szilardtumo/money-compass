@@ -3,6 +3,7 @@
 import { isBefore, max } from 'date-fns';
 import { eq, inArray } from 'drizzle-orm';
 import { revalidatePath } from 'next/cache';
+import { after } from 'next/server';
 import { returnValidationErrors } from 'next-safe-action';
 import { z } from 'zod';
 
@@ -17,6 +18,7 @@ import {
   updateBalancesSchema,
   updateTransactionSchema,
 } from '@/lib/validation/transactions';
+import { revalueSubaccount } from '@/server/api/investments/valuation';
 import { apiQueries } from '@/server/api/queries';
 import { schema } from '@/server/db';
 
@@ -159,10 +161,21 @@ export const updateTransaction = authenticatedActionClient
 export const deleteTransactions = authenticatedActionClient
   .inputSchema(deleteTransactionsSchema)
   .action(async ({ parsedInput: { transactionIds }, ctx }) => {
-    await ctx.db.rls((tx) =>
-      tx.delete(schema.transactions).where(inArray(schema.transactions.id, transactionIds)),
-    );
+    const traded = await ctx.db.rls(async (tx) => {
+      const rows = await tx
+        .selectDistinct({ subaccountId: schema.transactions.subaccountId })
+        .from(schema.transactions)
+        .innerJoin(
+          schema.investmentTrades,
+          eq(schema.investmentTrades.transactionId, schema.transactions.id),
+        )
+        .where(inArray(schema.transactions.id, transactionIds));
+      await tx.delete(schema.transactions).where(inArray(schema.transactions.id, transactionIds));
+      return rows;
+    });
 
+    // The valuations come from the trades
+    after(() => Promise.all(traded.map(({ subaccountId }) => revalueSubaccount(subaccountId))));
     revalidatePath('/dashboard', 'layout');
   });
 
