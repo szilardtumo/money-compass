@@ -159,6 +159,47 @@ describe('fetchFlexStatement', () => {
     });
   });
 
+  it('shares a finished download for 5 minutes, and requests a failed one again', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi
+      .fn()
+      .mockImplementation(
+        async () =>
+          new Response(
+            flexResponse(
+              '<ErrorCode>1003</ErrorCode><ErrorMessage>Statement is not available.</ErrorMessage>',
+            ),
+          ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          flexResponse(
+            '<ErrorCode>1003</ErrorCode><ErrorMessage>Statement is not available.</ErrorMessage>',
+          ),
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(flexResponse('<Status>Success</Status><ReferenceCode>555</ReferenceCode>')),
+      )
+      .mockResolvedValueOnce(new Response(xml));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const failed = fetchFlexStatement('token-e', '123').catch((error) => error);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await failed).toMatchObject({ code: '1003' });
+
+    const download = fetchFlexStatement('token-e', '123');
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect((await download)[0].accountId).toBe('U7000001');
+    expect(fetchFlexStatement('token-e', '123')).toBe(download);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    const expired = fetchFlexStatement('token-e', '123');
+    expect(expired).not.toBe(download);
+    await Promise.all([expired.catch(() => {}), vi.advanceTimersByTimeAsync(1_000)]);
+  });
+
   it('throws a revoked error when the token expired', async () => {
     vi.stubGlobal(
       'fetch',

@@ -326,7 +326,7 @@ async function downloadStatement(params: Record<string, string>) {
   return readStatements(await request('GetStatement', { t: params.t, q: reference }, deadline));
 }
 
-const pendingDownloads = new Map<string, Promise<FlexStatement[]>>();
+const downloads = new Map<string, Promise<FlexStatement[]>>();
 
 /**
  * Generates the statement of an Activity Flex query and downloads it. Without a range, the
@@ -344,12 +344,17 @@ export function fetchFlexStatement(
     ...(range && { fd: toFlexDate(range.from), td: toFlexDate(range.to) }),
   };
 
-  // The cron syncs the currencies of an IBKR account at once, so they share the download
+  // The currencies of an IBKR account sync at once or one after another, so they share the
+  // download for 5 minutes. A failed one is requested again.
   const key = JSON.stringify(params);
-  let download = pendingDownloads.get(key);
+  let download = downloads.get(key);
   if (!download) {
-    download = downloadStatement(params).finally(() => pendingDownloads.delete(key));
-    pendingDownloads.set(key, download);
+    download = downloadStatement(params);
+    downloads.set(key, download);
+    download.then(
+      () => setTimeout(() => downloads.delete(key), 5 * 60_000),
+      () => downloads.delete(key),
+    );
   }
   return download;
 }
