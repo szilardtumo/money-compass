@@ -35,6 +35,11 @@ interface CreateTransactionFormProps {
 
 type FormFields = z.infer<typeof createTransactionSchema>;
 
+// The holdings come from trade rows, which only a broker sync creates
+const TYPE_OPTIONS = TRANSACTION_TYPE_OPTIONS.filter(
+  (option) => !['buy', 'sell', 'split', 'security_transfer'].includes(option.value),
+);
+
 export function CreateTransactionForm({
   accounts,
   defaultValues,
@@ -137,7 +142,7 @@ export function CreateTransactionForm({
             <FormItem>
               <FormLabel>Transaction type</FormLabel>
               <FormControl>
-                <Selectbox options={TRANSACTION_TYPE_OPTIONS} onValueChange={onChange} {...field} />
+                <Selectbox options={TYPE_OPTIONS} onValueChange={onChange} {...field} />
               </FormControl>
               <FormMessage />
             </FormItem>

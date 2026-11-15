@@ -55,6 +55,13 @@ export function UpdateTransactionForm({
     },
   );
 
+  // The holdings come from trade rows, which only a broker sync creates
+  const typeOptions = TRANSACTION_TYPE_OPTIONS.filter(
+    (option) =>
+      !['buy', 'sell', 'split', 'security_transfer'].includes(option.value) ||
+      option.value === defaultValues.type,
+  );
+
   return (
     <Form {...form}>
       <form onSubmit={handleSubmitWithAction} className="flex flex-col space-y-8">
@@ -65,7 +72,7 @@ export function UpdateTransactionForm({
             <FormItem>
               <FormLabel>Transaction type</FormLabel>
               <FormControl>
-                <Selectbox options={TRANSACTION_TYPE_OPTIONS} onValueChange={onChange} {...field} />
+                <Selectbox options={typeOptions} onValueChange={onChange} {...field} />
               </FormControl>
               <FormMessage />
             </FormItem>
