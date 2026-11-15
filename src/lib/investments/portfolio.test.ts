@@ -79,6 +79,30 @@ describe('reducePortfolio', () => {
     });
   });
 
+  it('gains the whole sale and goes negative when selling shares it has no buy for', () => {
+    // A sell synced before its buy holds no cost, so the 600 all counts as gain
+    expect(reducePortfolio([trade('sell', 600, -10, 60)])).toEqual({
+      positions: [position(-10, 0, 600)],
+      ...noTotals,
+    });
+  });
+
+  it('removes only the cost of the shares held when selling more', () => {
+    // Selling 8 of 5 shares for 480 removes all 250 of cost and gains 230
+    const entries = [trade('buy', -250, 5, 50), trade('sell', 480, -8, 60)];
+    expect(reducePortfolio(entries)).toEqual({
+      positions: [position(-3, 0, 230)],
+      ...noTotals,
+    });
+  });
+
+  it('moves out shares it has no cost for without a NaN', () => {
+    expect(reducePortfolio([trade('security_transfer', 0, -4, 0)])).toEqual({
+      positions: [position(-4, 0, 0)],
+      ...noTotals,
+    });
+  });
+
   it('doubles the quantity on a 2-for-1 split and keeps the cost', () => {
     // 10 shares for 1000 become 20 shares for 1000, 50 each. Selling 4 for 240 removes 4 * 50 =
     // 200 of cost and gains 40.

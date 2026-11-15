@@ -74,8 +74,9 @@ export const getHoldings = createApiQuery<void, Holding[]>(async () => {
   ]);
   const positions = subaccounts.flatMap((subaccount) =>
     reducePortfolio(subaccount.entries)
-      // Float sums of fractional shares can leave dust after a full sell
-      .positions.filter((position) => Math.abs(position.quantity) > 1e-9)
+      // Float sums of fractional shares can leave dust after a full sell. A negative quantity means
+      // missing history, like a sell synced before its buy, so it holds nothing to value.
+      .positions.filter((position) => position.quantity > 1e-9)
       .map((position) => ({ ...position, subaccount })),
   );
   const securityIds = [...new Set(positions.map((position) => position.securityId))];

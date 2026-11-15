@@ -143,7 +143,11 @@ export function valuePortfolio({
     valuations.push({
       date,
       marketValue: round(
-        sumOf(positions, (item) => item.quantity * (prices.get(item.securityId) ?? 0)),
+        sumOf(
+          positions,
+          // A negative quantity means missing history, not shares owed
+          (item) => Math.max(item.quantity, 0) * (prices.get(item.securityId) ?? 0),
+        ),
       ),
       costBasis: round(sumOf(positions, (item) => item.costBasis)),
     });

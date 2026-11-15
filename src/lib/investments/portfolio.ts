@@ -9,10 +9,14 @@ const TOTAL_BY_TYPE = {
   broker_fee: 'fees',
 } satisfies Record<string, Exclude<keyof Portfolio, 'positions'>>;
 
-/** Removes shares at their average cost and returns the cost removed */
+/**
+ * Removes shares at their average cost and returns the cost removed. Shares beyond those held, like
+ * a sell synced before its buy, remove no cost and leave a negative quantity.
+ */
 function removeShares(position: Position, quantity: number) {
-  // quantity / quantity is exactly 1, so a full sell leaves no cost behind
-  const cost = position.costBasis * (quantity / position.quantity);
+  const held = Math.max(position.quantity, 0);
+  // held / held is exactly 1, so a full sell leaves no cost behind
+  const cost = held && position.costBasis * (Math.min(quantity, held) / held);
   position.quantity -= quantity;
   position.costBasis -= cost;
   return cost;

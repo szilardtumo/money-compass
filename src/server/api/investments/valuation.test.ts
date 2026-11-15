@@ -67,6 +67,20 @@ describe('valuePortfolio', () => {
     ]);
   });
 
+  it('values a negative quantity at nothing', () => {
+    // The sell of 4 comes before its buy, so the first day holds -4 shares worth nothing
+    const entries = [
+      trade('sell', '2026-03-02', 'vwce', -4, 100),
+      trade('buy', '2026-03-03', 'vwce', 10, 100),
+    ];
+    const closes = [{ securityId: 'vwce', date: '2026-03-03', close: 110, currency: 'eur' }];
+
+    expect(valuePortfolio({ entries, closes, currency: 'eur', to: '2026-03-03' })).toEqual([
+      { date: '2026-03-02', marketValue: 0, costBasis: 0 },
+      { date: '2026-03-03', marketValue: 660, costBasis: 1000 },
+    ]);
+  });
+
   it('returns no rows without trades', () => {
     expect(valuePortfolio({ entries: [], closes: [], currency: 'eur', to: '2026-03-03' })).toEqual(
       [],
