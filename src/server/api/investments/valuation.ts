@@ -69,15 +69,24 @@ export async function getInvestmentEntries(
         quantity: schema.investmentTrades.quantity,
         price: schema.investmentTrades.price,
       },
+      actionId: sql<string | null>`${t.bankData}->>'actionId'`,
     })
     .from(t)
     .leftJoin(schema.investmentTrades, eq(schema.investmentTrades.transactionId, t.id))
     .where(and(eq(t.subaccountId, subaccountId), inArray(t.type, Object.keys(ENTRY_KINDS))));
 
-  return rows.flatMap(({ type, trade, ...row }): InvestmentEntry | [] => {
+  return rows.flatMap(({ type, trade, actionId, ...row }): InvestmentEntry | [] => {
     const kind = ENTRY_KINDS[type as InvestmentEntry['type']];
     if (kind === 'trade') {
-      return trade ? { ...row, subaccountId, type: type as TradeEntry['type'], trade } : [];
+      return trade
+        ? {
+            ...row,
+            subaccountId,
+            type: type as TradeEntry['type'],
+            trade,
+            actionId: actionId ?? undefined,
+          }
+        : [];
     }
     return { ...row, subaccountId, type: type as CashEntry['type'] };
   });

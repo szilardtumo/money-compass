@@ -1,4 +1,5 @@
 import { InvestmentEntry, Portfolio, Position } from '@/lib/types/investments.types';
+import { groupBy } from '@/lib/utils/group-by';
 
 const TOTAL_BY_TYPE = {
   deposit: 'netContributions',
@@ -37,8 +38,28 @@ export function reducePortfolio(entries: InvestmentEntry[]): Portfolio {
     fees: 0,
   };
 
+  const getPosition = (subaccountId: string, securityId: string) => {
+    const key = `${subaccountId}:${securityId}`;
+    let position = positions.get(key);
+    if (!position) {
+      position = {
+        subaccountId,
+        securityId,
+        quantity: 0,
+        costBasis: 0,
+        realizedGain: 0,
+      };
+      positions.set(key, position);
+    }
+    return position;
+  };
+
   const sorted = entries.toSorted(
     (a, b) => a.startedDate.getTime() - b.startedDate.getTime() || a.sequence - b.sequence,
+  );
+  const actions = groupBy(
+    sorted.flatMap((entry) => ('trade' in entry && entry.actionId ? entry : [])),
+    (entry) => entry.actionId!,
   );
 
   for (const entry of sorted) {
@@ -47,19 +68,34 @@ export function reducePortfolio(entries: InvestmentEntry[]): Portfolio {
       continue;
     }
 
-    const { securityId, quantity, price } = entry.trade;
-    const key = `${entry.subaccountId}:${securityId}`;
-    let position = positions.get(key);
-    if (!position) {
-      position = {
-        subaccountId: entry.subaccountId,
-        securityId,
-        quantity: 0,
-        costBasis: 0,
-        realizedGain: 0,
-      };
-      positions.set(key, position);
+    const legs = entry.actionId ? actions[entry.actionId] : [];
+    // A split in one row, even a reverse one, only changes the quantity
+    if (legs.length > 1 || (legs.length && entry.type !== 'split')) {
+      if (entry !== legs[0]) {
+        continue;
+      }
+      // The shares coming in, like those of a new ISIN, take the cost of the shares going out
+      const incoming = legs.filter((leg) => leg.trade.quantity > 0);
+      let cost = 0;
+      for (const leg of legs.filter((leg) => leg.trade.quantity < 0)) {
+        const position = getPosition(leg.subaccountId, leg.trade.securityId);
+        const removed = removeShares(position, -leg.trade.quantity);
+        cost += removed;
+        // Without shares coming in, like in a cash merger or a delisting, the shares are sold
+        if (!incoming.length) {
+          position.realizedGain += leg.amount - removed;
+        }
+      }
+      for (const leg of incoming) {
+        const position = getPosition(leg.subaccountId, leg.trade.securityId);
+        position.quantity += leg.trade.quantity;
+        position.costBasis += cost / incoming.length;
+      }
+      continue;
     }
+
+    const { securityId, quantity, price } = entry.trade;
+    const position = getPosition(entry.subaccountId, securityId);
 
     switch (entry.type) {
       case 'buy':

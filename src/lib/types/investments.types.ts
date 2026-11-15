@@ -16,7 +16,12 @@ interface InvestmentEntryBase {
 /** A broker transaction as the portfolio calculation reads it */
 export type InvestmentEntry = InvestmentEntryBase &
   (
-    | { type: 'buy' | 'sell' | 'split' | 'security_transfer'; trade: InvestmentTrade }
+    | {
+        type: 'buy' | 'sell' | 'split' | 'security_transfer';
+        trade: InvestmentTrade;
+        /** The broker's ID of the corporate action, shared by its legs */
+        actionId?: string;
+      }
     | {
         type: 'deposit' | 'withdrawal' | 'dividend' | 'interest' | 'withholding_tax' | 'broker_fee';
       }
