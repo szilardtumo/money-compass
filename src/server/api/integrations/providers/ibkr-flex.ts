@@ -1,11 +1,17 @@
 import 'server-only';
 
 import { max, min } from 'date-fns';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, gte, inArray, like, sql } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
 
 import { decryptSecret } from '@/lib/crypto';
-import { fetchFlexStatement, FlexSecurity, FlexStatement, IbkrFlexError } from '@/lib/ibkr-flex';
+import {
+  fetchFlexStatement,
+  FlexEntry,
+  FlexSecurity,
+  FlexStatement,
+  IbkrFlexError,
+} from '@/lib/ibkr-flex';
 import { reducePortfolio } from '@/lib/investments/portfolio';
 import { getAdminDb, schema } from '@/server/db';
 
@@ -21,6 +27,7 @@ export interface IbkrCredentials {
 const WINDOW_DAYS = 365;
 // A window takes at least 12 seconds, because IBKR allows 10 requests a minute
 const MAX_WINDOWS_PER_SYNC = 4;
+const HISTORY_START_WARNING = "IBKR couldn't build statements before";
 
 const toIsoDate = (date: Date) => date.toISOString().slice(0, 10);
 const addDays = (date: Date, days: number) => new Date(date.getTime() + days * 86_400_000);
@@ -100,9 +107,10 @@ export const ibkrFlexProvider = {
   /**
    * Imports the IBKR activity in the account's currency as transactions, with a trade row for each
    * buy, sell, split and security transfer. The first sync after linking walks back to the account's
-   * opening in 365-day windows, a few per sync, and later syncs continue it. Every sync also fetches
-   * the days since the last one. A correction sets the cash to IBKR's, and once the history is
-   * complete, the positions are compared with IBKR's.
+   * opening in 365-day windows, a few per sync, and later syncs continue it. A window IBKR can't
+   * build ends the history there for good, and the holdings from before it start as opening
+   * positions. Every sync also fetches the days since the last one. A correction sets the cash to
+   * IBKR's, and once the history is complete, the positions are compared with IBKR's.
    */
   sync: async (account) => {
     if (!account.integration.credentials) {
@@ -124,7 +132,25 @@ export const ibkrFlexProvider = {
     const today = new Date(toIsoDate(new Date()));
     const statements: FlexStatement[] = [];
     let syncedFrom = account.syncedFrom ? new Date(account.syncedFrom) : null;
-    let failedWindowWarning: string | null = null;
+    const { admin } = await getAdminDb();
+    // Asking IBKR again for a window it can't build gets the token blocked (code 1025). The sync
+    // that hit one logged the warning, and the history since the link starts where it said.
+    let isHistoryFinal =
+      !!syncedFrom &&
+      (
+        await admin
+          .select({ id: schema.integrationSyncLogs.id })
+          .from(schema.integrationSyncLogs)
+          .where(
+            and(
+              eq(schema.integrationSyncLogs.accountId, account.id),
+              gte(schema.integrationSyncLogs.createdAt, account.linkedAt),
+              like(schema.integrationSyncLogs.warning, `%${HISTORY_START_WARNING}%`),
+            ),
+          )
+          .limit(1)
+      ).length > 0;
+    let historyStartWarning: string | null = null;
     if (syncedFrom) {
       const lastSyncedDay = new Date(toIsoDate(account.lastSyncedAt ?? today));
       statements.push(
@@ -135,6 +161,7 @@ export const ibkrFlexProvider = {
       );
     }
     while (
+      !isHistoryFinal &&
       statements.length < MAX_WINDOWS_PER_SYNC &&
       !(syncedFrom && statements.length && syncedFrom <= statements[0].dateOpened)
     ) {
@@ -143,18 +170,20 @@ export const ibkrFlexProvider = {
       try {
         statements.push(await fetchStatement(from, to));
       } catch (error) {
-        // The newer windows are imported, and the next sync continues from the oldest of them
+        // IBKR keeps failing some older windows, maybe when another account of the query opened
+        // later, so the history starts at the oldest window that worked
         if (!statements.length || !(error instanceof IbkrFlexError) || error.revoked) {
           throw error;
         }
-        failedWindowWarning = `Couldn't download the IBKR history from ${toIsoDate(from)} to ${toIsoDate(to)}. The next sync tries again. ${error.message}`;
+        isHistoryFinal = true;
+        historyStartWarning = `${HISTORY_START_WARNING} ${toIsoDate(syncedFrom!)}, so holdings from before it start as opening positions at IBKR's cost. ${error.message}`;
         break;
       }
       syncedFrom = from;
     }
 
     const [latest] = statements;
-    const isComplete = syncedFrom! <= latest.dateOpened;
+    const isComplete = isHistoryFinal || syncedFrom! <= latest.dateOpened;
     const entries = [
       ...new Map(
         statements
@@ -172,7 +201,6 @@ export const ibkrFlexProvider = {
       ...positions.map((item) => item.security),
     ]);
     if (positions.length) {
-      const { admin } = await getAdminDb();
       await admin
         .insert(schema.securityPrices)
         .values(
@@ -189,7 +217,7 @@ export const ibkrFlexProvider = {
 
     return async (tx) => {
       const { subaccountId, userId } = account;
-      const warnings = failedWindowWarning ? [failedWindowWarning] : [];
+      const warnings = historyStartWarning ? [historyStartWarning] : [];
 
       const [siblings, currencies] = await Promise.all([
         tx
@@ -323,11 +351,14 @@ export const ibkrFlexProvider = {
         description: 'Balance correction from IBKR sync',
       });
 
-      if (imported.length) {
+      const insertEntries = async (items: FlexEntry[]) => {
+        if (!items.length) {
+          return 0;
+        }
         const inserted = await tx
           .insert(schema.transactions)
           .values(
-            imported.map((entry) => ({
+            items.map((entry) => ({
               externalRef: entry.externalRef,
               amount: entry.amount,
               startedDate: entry.date,
@@ -346,7 +377,7 @@ export const ibkrFlexProvider = {
           .onConflictDoNothing()
           .returning({ id: schema.transactions.id, externalRef: schema.transactions.externalRef });
 
-        const tradeByRef = new Map(imported.map((entry) => [entry.externalRef, entry.trade]));
+        const tradeByRef = new Map(items.map((entry) => [entry.externalRef, entry.trade]));
         const trades = inserted.flatMap(({ id, externalRef }) => {
           const trade = tradeByRef.get(externalRef!);
           return trade
@@ -362,7 +393,9 @@ export const ibkrFlexProvider = {
         if (trades.length) {
           await tx.insert(schema.investmentTrades).values(trades);
         }
-      }
+        return inserted.length;
+      };
+      await insertEntries(imported);
 
       await tx
         .update(schema.integrationAccounts)
@@ -370,40 +403,72 @@ export const ibkrFlexProvider = {
         .where(eq(schema.integrationAccounts.id, account.id));
       await linkTransactions(tx, userId);
 
+      let openedCount = 0;
       if (isComplete) {
-        const rows = await tx
-          .select({
-            type: schema.transactions.type,
-            amount: schema.transactions.amount,
-            startedDate: schema.transactions.startedDate,
-            sequence: schema.transactions.sequence,
-            securityId: schema.investmentTrades.securityId,
-            quantity: schema.investmentTrades.quantity,
-            price: schema.investmentTrades.price,
-            symbol: schema.securities.symbol,
-          })
-          .from(schema.transactions)
-          .innerJoin(
-            schema.investmentTrades,
-            eq(schema.investmentTrades.transactionId, schema.transactions.id),
-          )
-          .innerJoin(
-            schema.securities,
-            eq(schema.securities.id, schema.investmentTrades.securityId),
-          )
-          .where(eq(schema.transactions.subaccountId, subaccountId));
-        const symbols = new Map(rows.map((row) => [row.securityId, row.symbol]));
-        const { positions: local } = reducePortfolio(
-          rows.map((row) => ({
-            subaccountId,
-            // Only these types have trade rows
-            type: row.type as 'buy' | 'sell' | 'split' | 'security_transfer',
-            amount: row.amount,
-            startedDate: row.startedDate,
-            sequence: row.sequence,
-            trade: { securityId: row.securityId, quantity: row.quantity, price: row.price },
-          })),
-        );
+        const readPositions = async () => {
+          const rows = await tx
+            .select({
+              type: schema.transactions.type,
+              amount: schema.transactions.amount,
+              startedDate: schema.transactions.startedDate,
+              sequence: schema.transactions.sequence,
+              securityId: schema.investmentTrades.securityId,
+              quantity: schema.investmentTrades.quantity,
+              price: schema.investmentTrades.price,
+              symbol: schema.securities.symbol,
+            })
+            .from(schema.transactions)
+            .innerJoin(
+              schema.investmentTrades,
+              eq(schema.investmentTrades.transactionId, schema.transactions.id),
+            )
+            .innerJoin(
+              schema.securities,
+              eq(schema.securities.id, schema.investmentTrades.securityId),
+            )
+            .where(eq(schema.transactions.subaccountId, subaccountId));
+          return {
+            symbols: new Map(rows.map((row) => [row.securityId, row.symbol])),
+            local: reducePortfolio(
+              rows.map((row) => ({
+                subaccountId,
+                // Only these types have trade rows
+                type: row.type as 'buy' | 'sell' | 'split' | 'security_transfer',
+                amount: row.amount,
+                startedDate: row.startedDate,
+                sequence: row.sequence,
+                trade: { securityId: row.securityId, quantity: row.quantity, price: row.price },
+              })),
+            ).positions,
+          };
+        };
+        let { symbols, local } = await readPositions();
+
+        if (historyStartWarning) {
+          openedCount = await insertEntries(
+            positions.flatMap((item): FlexEntry | [] => {
+              const key = getSecurityKey(item.security);
+              const held = local.find((position) => position.securityId === securityIds.get(key));
+              const quantity = item.quantity - (held?.quantity ?? 0);
+              if (quantity < 1e-6) {
+                return [];
+              }
+              const cost = Math.max(item.costBasis - (held?.costBasis ?? 0), 0);
+              return {
+                externalRef: `ibkr_open_${key}`,
+                currency: account.currency,
+                type: 'security_transfer',
+                amount: 0,
+                date: syncedFrom!,
+                description: `Opening position of ${quantity} ${item.security.symbol} from IBKR`,
+                trade: { security: item.security, quantity, price: cost / quantity },
+              };
+            }),
+          );
+          if (openedCount) {
+            ({ symbols, local } = await readPositions());
+          }
+        }
 
         const mismatches = findPositionMismatches(
           local.map((item) => ({ ...item, symbol: symbols.get(item.securityId)! })),
@@ -419,7 +484,8 @@ export const ibkrFlexProvider = {
       }
 
       return {
-        importedCount: imported.length,
+        // Counted, so the sync revalues the holdings
+        importedCount: imported.length + openedCount,
         correctionAmount,
         warning: warnings.join(' ') || null,
       };

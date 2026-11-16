@@ -13,9 +13,10 @@ vi.mock('@/lib/ibkr-flex', async (importOriginal) => ({
   ...(await importOriginal()),
   fetchFlexStatement: vi.fn(),
 }));
+const adminResults = vi.hoisted(() => [] as unknown[][]);
 vi.mock('@/server/db', async () => ({
   schema: await vi.importActual('@/server/db/schema'),
-  getAdminDb: async () => ({ admin: fakeDb().db }),
+  getAdminDb: async () => ({ admin: fakeDb(adminResults).db }),
 }));
 vi.mock('../sync', () => ({
   insertBalanceCorrection: async () => null,
@@ -69,30 +70,134 @@ describe('ibkrFlexProvider.sync', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.mocked(fetchFlexStatement).mockReset();
+    adminResults.length = 0;
   });
 
-  it('imports the newer windows when an older one fails, and tries it again next time', async () => {
+  const otp = {
+    isin: 'HU0000061726',
+    symbol: 'OTP',
+    exchange: 'BUX',
+    name: 'OTP BANK',
+    currency: 'huf',
+    kind: 'stock' as const,
+  };
+  const mol = { ...otp, isin: 'HU0000153937', symbol: 'MOL', name: 'MOL' };
+  const failedWindow = new IbkrFlexError(
+    'IBKR: Statement could not be generated at this time. Please try again shortly. (code 1001)',
+    '1001',
+  );
+  const tradeRow = (securityId: string, symbol: string, quantity: number, price: number) => ({
+    type: 'buy',
+    amount: -quantity * price,
+    startedDate: new Date('2026-03-02'),
+    sequence: 1,
+    securityId,
+    quantity,
+    price,
+    symbol,
+  });
+
+  it('starts the holdings IBKR has from before a window that fails as opening positions', async () => {
     vi.mocked(fetchFlexStatement)
-      .mockResolvedValueOnce([statement])
-      .mockRejectedValueOnce(
-        new IbkrFlexError(
-          'IBKR: Statement could not be generated at this time. Please try again shortly. (code 1001)',
-          '1001',
-        ),
-      );
+      .mockResolvedValueOnce([
+        {
+          ...statement,
+          positions: [
+            {
+              security: otp,
+              quantity: 30,
+              markPrice: 30000,
+              costBasis: 600000,
+              date: '2026-11-13',
+            },
+            { security: mol, quantity: 5, markPrice: 3000, costBasis: 14000, date: '2026-11-13' },
+          ],
+        },
+      ])
+      .mockRejectedValueOnce(failedWindow);
+    adminResults.push(
+      [],
+      [
+        { id: 'security-otp', ...otp },
+        { id: 'security-mol', ...mol },
+      ],
+    );
 
     const write = await ibkrFlexProvider.sync(account);
-    const { db, calls } = fakeDb();
+    const trades = [
+      tradeRow('security-otp', 'OTP', 10, 25000),
+      tradeRow('security-mol', 'MOL', 5, 2800),
+    ];
+    const { db, calls } = fakeDb([
+      ...Array(3).fill([]),
+      trades,
+      [{ id: 'opening-otp', externalRef: 'ibkr_open_HU0000061726' }],
+      [],
+      [...trades, { ...tradeRow('security-otp', 'OTP', 20, 17500), type: 'security_transfer' }],
+    ]);
     const result = await write(db as DbTx);
 
     expect(vi.mocked(fetchFlexStatement).mock.calls.map(([, , range]) => range)).toEqual([
       { from: new Date('2026-11-07'), to: new Date('2026-11-15') },
       { from: new Date('2024-11-16'), to: new Date('2025-11-15') },
     ]);
-    expect(result.warning).toBe(
-      "Couldn't download the IBKR history from 2024-11-16 to 2025-11-15. The next sync tries again. IBKR: Statement could not be generated at this time. Please try again shortly. (code 1001)",
-    );
+    expect(calls.values).toEqual([
+      [
+        {
+          externalRef: 'ibkr_open_HU0000061726',
+          amount: 0,
+          startedDate: new Date('2025-11-16'),
+          completedDate: new Date('2025-11-16'),
+          description: 'Opening position of 20 OTP from IBKR',
+          type: 'security_transfer',
+          bankData: null,
+          dataSource: 'integration',
+          subaccountId: 'subaccount',
+          userId: 'user',
+        },
+      ],
+      [
+        {
+          transactionId: 'opening-otp',
+          userId: 'user',
+          securityId: 'security-otp',
+          quantity: 20,
+          price: 17500,
+        },
+      ],
+    ]);
     expect(calls.set).toContainEqual({ syncedFrom: '2025-11-16' });
+    expect(result).toMatchObject({
+      importedCount: 1,
+      warning:
+        "IBKR couldn't build statements before 2025-11-16, so holdings from before it start as opening positions at IBKR's cost. IBKR: Statement could not be generated at this time. Please try again shortly. (code 1001)",
+    });
+  });
+
+  it("doesn't ask for the windows before the start again, or open the positions twice", async () => {
+    vi.mocked(fetchFlexStatement).mockResolvedValueOnce([
+      {
+        ...statement,
+        positions: [
+          { security: otp, quantity: 30, markPrice: 30000, costBasis: 600000, date: '2026-11-13' },
+        ],
+      },
+    ]);
+    adminResults.push([{ id: 'sync-log' }], [{ id: 'security-otp', ...otp }]);
+
+    const write = await ibkrFlexProvider.sync(account);
+    const { db, calls } = fakeDb([
+      ...Array(3).fill([]),
+      [
+        tradeRow('security-otp', 'OTP', 10, 25000),
+        { ...tradeRow('security-otp', 'OTP', 20, 17500), type: 'security_transfer' },
+      ],
+    ]);
+    const result = await write(db as DbTx);
+
+    expect(vi.mocked(fetchFlexStatement)).toHaveBeenCalledTimes(1);
+    expect(calls.values).toEqual([]);
+    expect(result).toMatchObject({ importedCount: 0, warning: null });
   });
 
   it('adds a linked subaccount for a currency the Cash Report missed', async () => {

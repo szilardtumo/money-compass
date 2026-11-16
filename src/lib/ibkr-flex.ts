@@ -98,7 +98,14 @@ export interface FlexStatement {
   dateOpened: Date;
   /** Cash at the end of the period by currency */
   endingCash: Record<string, number>;
-  positions: { security: FlexSecurity; quantity: number; markPrice: number; date: string }[];
+  positions: {
+    security: FlexSecurity;
+    quantity: number;
+    markPrice: number;
+    /** IBKR's total cost of the position, 0 when the query leaves out the cost fields */
+    costBasis: number;
+    date: string;
+  }[];
   entries: FlexEntry[];
   /** Rows the mapping leaves out, like option trades */
   unsupportedCount: number;
@@ -255,6 +262,8 @@ function readStatement(statement: Record<string, unknown>): FlexStatement {
         security: toSecurity(row),
         quantity: Number(row.position),
         markPrice: Number(row.markPrice),
+        costBasis:
+          Number(row.costBasisMoney ?? Number(row.costBasisPrice) * Number(row.position)) || 0,
         date: toDate(row.reportDate).toISOString().slice(0, 10),
       })),
     entries,

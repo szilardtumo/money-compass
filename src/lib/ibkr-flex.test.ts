@@ -37,6 +37,10 @@ describe('parseFlexStatement', () => {
     expect(isins).toEqual(['US0378331005', 'US0378331005']);
   });
 
+  it("reads a position's cost, from the cost basis price when the total is missing", () => {
+    expect(statement.positions.map((item) => item.costBasis)).toEqual([5293.8, 1965.5]);
+  });
+
   it("keeps a corporate action's ID", () => {
     expect(statement.entries.find((entry) => entry.type === 'split')).toMatchObject({
       externalRef: 'ibkr_ca_800006',
