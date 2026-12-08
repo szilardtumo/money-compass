@@ -1,3 +1,4 @@
+import { min, subDays } from 'date-fns';
 import { XMLParser } from 'fast-xml-parser';
 
 import { env } from '@/lib/env';
@@ -350,10 +351,15 @@ export function fetchFlexStatement(
   range?: { from: Date; to: Date },
 ) {
   const toFlexDate = (date: Date) => date.toISOString().slice(0, 10).replaceAll('-', '');
+  // Statements ending today failed with code 1001 on a trading day, so they end yesterday
+  const yesterday = subDays(new Date(), 1);
   const params = {
     t: token,
     q: queryId,
-    ...(range && { fd: toFlexDate(range.from), td: toFlexDate(range.to) }),
+    ...(range && {
+      fd: toFlexDate(min([range.from, yesterday])),
+      td: toFlexDate(min([range.to, yesterday])),
+    }),
   };
 
   // The currencies of an IBKR account sync at once or one after another, so they share the
