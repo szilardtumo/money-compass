@@ -2,6 +2,7 @@ import { LandmarkIcon, PlusIcon } from 'lucide-react';
 import { Suspense } from 'react';
 
 import { Button } from '@/components/ui/button';
+import { ErrorBoundary } from '@/components/ui/error-boundary';
 import { PageHeaderSlotContent } from '@/components/ui/page-header-slot';
 import { PageHeaderTitle } from '@/components/ui/page-layout';
 import {
@@ -42,9 +43,17 @@ export default async function IntegrationsPage() {
             Connect IBKR
           </Button>
         </ConnectIbkrDialog>
-        <Suspense fallback={<Skeleton className="w-36 h-9" />}>
-          <AddIntegrationDialog />
-        </Suspense>
+        <ErrorBoundary
+          fallback={
+            <Button icon={PlusIcon} disabled title="Couldn't load the bank list. Reload to retry.">
+              Connect bank
+            </Button>
+          }
+        >
+          <Suspense fallback={<Skeleton className="w-36 h-9" />}>
+            <AddIntegrationDialog />
+          </Suspense>
+        </ErrorBoundary>
       </PageHeaderSlotContent>
 
       <Suspense>
