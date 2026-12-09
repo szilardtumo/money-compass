@@ -127,6 +127,13 @@
       "when": 1794754341801,
       "tag": "20261115145221_sync_log_warnings",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1796796774236,
+      "tag": "20261209061254_securities_by_listing",
+      "breakpoints": true
     }
   ]
 }

@@ -29,43 +29,27 @@ const addDays = (date: Date, days: number) => new Date(date.getTime() + days * 8
 export const getIbkrIdentificationHash = (accountId: string, currency: string) =>
   createHash('sha256').update(`${accountId}:${currency}`).digest('hex');
 
-const getSecurityKey = (security: Pick<FlexSecurity, 'isin' | 'symbol' | 'exchange'>) =>
-  security.isin ?? `${security.symbol}:${security.exchange}`;
+const getSecurityKey = (security: Pick<FlexSecurity, 'symbol' | 'exchange'>) =>
+  `${security.symbol}:${security.exchange}`;
 
 /**
- * Saves the securities to the shared market data and returns their IDs by key. A security keeps
- * the listing it was first saved with, even if another account trades it on another exchange.
+ * Saves the securities to the shared market data and returns their IDs by key. Each listing is
+ * its own security, so a fund bought in USD and in GBP shows as two holdings, as at IBKR.
  */
 async function upsertSecurities(securities: FlexSecurity[]) {
   const unique = [...new Map(securities.map((item) => [getSecurityKey(item), item])).values()];
-  const withIsin = unique.filter((item) => item.isin);
-  const withoutIsin = unique.filter((item) => !item.isin);
+  if (!unique.length) return new Map<string, string>();
   const { admin } = await getAdminDb();
 
-  // The updates change nothing, so the existing rows are returned too
-  const rows = [
-    ...(withIsin.length
-      ? await admin
-          .insert(schema.securities)
-          .values(withIsin)
-          .onConflictDoUpdate({
-            target: schema.securities.isin,
-            set: { isin: sql`excluded.isin` },
-          })
-          .returning()
-      : []),
-    ...(withoutIsin.length
-      ? await admin
-          .insert(schema.securities)
-          .values(withoutIsin)
-          .onConflictDoUpdate({
-            target: [schema.securities.symbol, schema.securities.exchange],
-            targetWhere: sql`${schema.securities.isin} is null`,
-            set: { symbol: sql`excluded.symbol` },
-          })
-          .returning()
-      : []),
-  ];
+  // The update changes nothing, so the existing rows are returned too
+  const rows = await admin
+    .insert(schema.securities)
+    .values(unique)
+    .onConflictDoUpdate({
+      target: [schema.securities.symbol, schema.securities.exchange],
+      set: { symbol: sql`excluded.symbol` },
+    })
+    .returning();
 
   return new Map(rows.map((row) => [getSecurityKey(row), row.id]));
 }

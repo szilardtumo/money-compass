@@ -25,10 +25,7 @@ export const securities = pgTable(
       .default('priced'),
   },
   (table) => [
-    uniqueIndex().on(table.isin),
-    uniqueIndex()
-      .on(table.symbol, table.exchange)
-      .where(sql`${table.isin} IS NULL`),
+    uniqueIndex().on(table.symbol, table.exchange),
     pgPolicy('securities_allow_select_for_all_policy', {
       as: 'permissive',
       for: 'select',
