@@ -72,12 +72,27 @@ export const getHoldings = createApiQuery<void, Holding[]>(async () => {
     getBrokerSubaccounts(),
     getMainCurrencyWithMapper(),
   ]);
-  const positions = subaccounts.flatMap((subaccount) =>
+  const subaccountPositions = subaccounts.flatMap((subaccount) =>
     reducePortfolio(subaccount.entries)
       // Float sums of fractional shares can leave dust after a full sell. A negative quantity means
       // missing history, like a sell synced before its buy, so it holds nothing to value.
       .positions.filter((position) => position.quantity > 1e-9)
       .map((position) => ({ ...position, subaccount })),
+  );
+  // An account holds a security once, even when several of its subaccounts bought it, like two
+  // IBKR accounts under one investment account
+  const positions = Object.values(
+    groupBy(
+      subaccountPositions,
+      ({ subaccount, securityId }) =>
+        `${subaccount.accountId}:${subaccount.currency}:${securityId}`,
+    ),
+  ).map((group) =>
+    group.reduce((total, position) => ({
+      ...total,
+      quantity: total.quantity + position.quantity,
+      costBasis: total.costBasis + position.costBasis,
+    })),
   );
   const securityIds = [...new Set(positions.map((position) => position.securityId))];
   if (!securityIds.length) {
