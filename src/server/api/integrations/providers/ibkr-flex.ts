@@ -237,7 +237,7 @@ export const ibkrFlexProvider = {
           .values(
             added.map((item) => ({
               accountId,
-              name: item.currency.toUpperCase(),
+              name: `${account.externalId} ${item.currency.toUpperCase()}`,
               currency: item.currency,
             })),
           )

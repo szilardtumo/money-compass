@@ -121,9 +121,8 @@ export const connectIbkr = authenticatedActionClient
   });
 
 /**
- * Creates an investment account for each IBKR account of the integration, with a subaccount per
- * unlinked currency, and links them. When a currency of the IBKR account is already linked, the
- * new subaccounts go to its account instead.
+ * Creates one investment account for the integration, with a subaccount per unlinked IBKR account
+ * and currency, and links them. When a subaccount is already linked, the new ones join its account.
  */
 export const createInvestmentAccounts = authenticatedActionClient
   .inputSchema(z.uuid())
@@ -145,57 +144,34 @@ export const createInvestmentAccounts = authenticatedActionClient
       ]);
       // Subaccounts can only have the app's currencies
       const supported = new Set(currencies.map((currency) => currency.id));
-      const accounts = Map.groupBy(
-        integrationAccounts.filter(
-          (account) => !account.subaccountId && supported.has(account.currency),
-        ),
-        (account) => account.externalId,
+      const unlinked = integrationAccounts.filter(
+        (account) => !account.subaccountId && supported.has(account.currency),
       );
-      if (!accounts.size) {
+      if (!unlinked.length) {
         throw new UserError('Every IBKR currency the app supports is already linked.');
       }
 
-      for (const [externalId, items] of accounts) {
-        const accountId =
-          integrationAccounts.find((item) => item.externalId === externalId && item.accountId)
-            ?.accountId ??
-          (
-            await tx
-              .insert(schema.accounts)
-              .values({
-                name:
-                  new Set(integrationAccounts.map((item) => item.externalId)).size > 1
-                    ? `Interactive Brokers ${externalId}`
-                    : 'Interactive Brokers',
-                category: 'investment',
-              })
-              .returning({ id: schema.accounts.id })
-          )[0].id;
-        const subaccounts = await tx
+      const accountId =
+        integrationAccounts.find((item) => item.accountId)?.accountId ??
+        (
+          await tx
+            .insert(schema.accounts)
+            .values({ name: 'Interactive Brokers', category: 'investment' })
+            .returning({ id: schema.accounts.id })
+        )[0].id;
+      for (const item of unlinked) {
+        const [subaccount] = await tx
           .insert(schema.subaccounts)
-          .values(
-            items.map((item) => ({
-              accountId,
-              name: item.currency.toUpperCase(),
-              currency: item.currency,
-            })),
-          )
-          .returning();
-
-        await Promise.all(
-          items.map((item) =>
-            tx
-              .update(schema.integrationAccounts)
-              .set({
-                subaccountId: subaccounts.find(
-                  (subaccount) => subaccount.currency === item.currency,
-                )!.id,
-                linkedAt: new Date(),
-                syncedFrom: null,
-              })
-              .where(eq(schema.integrationAccounts.id, item.id)),
-          ),
-        );
+          .values({
+            accountId,
+            name: `${item.externalId} ${item.currency.toUpperCase()}`,
+            currency: item.currency,
+          })
+          .returning({ id: schema.subaccounts.id });
+        await tx
+          .update(schema.integrationAccounts)
+          .set({ subaccountId: subaccount.id, linkedAt: new Date(), syncedFrom: null })
+          .where(eq(schema.integrationAccounts.id, item.id));
       }
     });
 

@@ -145,7 +145,7 @@ describe('ibkrFlexProvider.sync', () => {
           currency: 'gbp',
         },
       ],
-      [{ accountId: 'account', name: 'GBP', currency: 'gbp' }],
+      [{ accountId: 'account', name: 'U20902729 GBP', currency: 'gbp' }],
     ]);
     expect(calls.set[0]).toEqual({ subaccountId: 'subaccount-gbp', linkedAt: expect.any(Date) });
     expect(result.warning).toBe(
