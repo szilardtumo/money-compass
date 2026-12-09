@@ -35,6 +35,7 @@ const ROW_ELEMENTS = new Set([
   'CashTransaction',
   'CorporateAction',
   'SecurityInfo',
+  'Transfer',
 ]);
 const parser = new XMLParser({
   ignoreAttributes: false,
@@ -83,7 +84,7 @@ export interface FlexSecurity {
 export interface FlexEntry {
   externalRef: string;
   currency: string;
-  type: InvestmentEntry['type'] | 'exchange';
+  type: InvestmentEntry['type'] | 'exchange' | 'transfer';
   amount: number;
   date: Date;
   description: string;
@@ -217,6 +218,28 @@ function readStatement(statement: Record<string, unknown>): FlexStatement {
       description: row.description || row.type,
       trade: null,
       isin: row.conid ? toSecurity(row).isin : null,
+    });
+  }
+
+  // Cash moved between IBKR accounts, which isn't money invested or taken out
+  for (const row of rows('Transfers', 'Transfer')) {
+    if (row.levelOfDetail === 'SUMMARY') continue;
+    if (row.type !== 'INTERNAL' || row.assetCategory !== 'CASH') {
+      unsupportedCount++;
+      continue;
+    }
+
+    entries.push({
+      externalRef: `ibkr_transfer_${row.transactionID}`,
+      currency: row.currency.toLowerCase(),
+      type: 'transfer',
+      amount:
+        Math.abs(Number(row.cashTransfer) || Number(row.quantity)) *
+        (row.direction === 'OUT' ? -1 : 1),
+      date: toDate(row.reportDate || row.date || row.dateTime),
+      description:
+        row.description || `Transfer ${row.direction === 'OUT' ? 'to' : 'from'} ${row.account}`,
+      trade: null,
     });
   }
 

@@ -37,6 +37,14 @@ describe('parseFlexStatement', () => {
     expect(isins).toEqual(['US0378331005', 'US0378331005']);
   });
 
+  it('maps an internal cash transfer to a transfer, not a withdrawal', () => {
+    expect(statement.entries.find((entry) => entry.type === 'transfer')).toMatchObject({
+      externalRef: 'ibkr_transfer_950001',
+      currency: 'eur',
+      amount: -500,
+    });
+  });
+
   it("keeps a corporate action's ID", () => {
     expect(statement.entries.find((entry) => entry.type === 'split')).toMatchObject({
       externalRef: 'ibkr_ca_800006',
@@ -108,7 +116,7 @@ describe('fetchFlexStatement', () => {
     });
     await vi.runAllTimersAsync();
 
-    expect((await result)[0].entries).toHaveLength(16);
+    expect((await result)[0].entries).toHaveLength(17);
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
       'https://ndcdyn.interactivebrokers.com/AccountManagement/FlexWebService/SendRequest?t=token-a&q=123&fd=20251116&td=20261115&v=3',
       'https://ndcdyn.interactivebrokers.com/AccountManagement/FlexWebService/GetStatement?t=token-a&q=555&v=3',

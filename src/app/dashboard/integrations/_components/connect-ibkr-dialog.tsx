@@ -126,7 +126,7 @@ export function ConnectIbkrDialog({ children }: { children: React.ReactNode }) {
                 <li>
                   Create an Activity Flex Query in XML format with these sections: Account
                   Information, Cash Report, Cash Transactions, Corporate Actions, Financial
-                  Instrument Information, Net Asset Value, Open Positions and Trades.
+                  Instrument Information, Open Positions, Trades and Transfers.
                 </li>
                 <li>
                   Under Flex Web Service Configuration, enable the service and create a token with a
