@@ -19,6 +19,7 @@ import { HoldingsCard } from './_components/holdings-card';
 import { PortfolioHistoryCard } from './_components/portfolio-history-card';
 import { PortfolioMetrics } from './_components/portfolio-metrics';
 import { ReturnsCard } from './_components/returns-card';
+import { YearlyGainsCard } from './_components/yearly-gains-card';
 
 export default function InvestmentsPage() {
   return (
@@ -64,6 +65,9 @@ async function InvestmentsOverview() {
       <PortfolioMetrics summary={summary} />
       <Suspense fallback={<Skeleton className="h-[360px]" />}>
         <PortfolioHistoryCard />
+      </Suspense>
+      <Suspense fallback={<Skeleton className="h-[240px]" />}>
+        <YearlyGainsCard />
       </Suspense>
       <Suspense fallback={<Skeleton className="h-[400px]" />}>
         <HoldingsCard />

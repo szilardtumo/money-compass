@@ -42,6 +42,7 @@ export function HoldingDrawerClient({
   mainCurrency,
 }: HoldingDrawerClientProps) {
   const lastPrice = holding.prices.at(-1)?.close;
+  const cost = holding.value - holding.unrealizedGain;
   const details = [
     {
       label: 'Quantity',
@@ -72,7 +73,11 @@ export function HoldingDrawerClient({
       }
       stats={[
         { label: 'Market value', value: holding.value },
-        { label: 'Unrealized gain', value: holding.unrealizedGain },
+        {
+          label: 'Unrealized gain',
+          value: holding.unrealizedGain,
+          change: cost ? holding.unrealizedGain / cost : undefined,
+        },
         { label: 'Realized gain', value: holding.realizedGain },
       ]}
       mainCurrency={mainCurrency}

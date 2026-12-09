@@ -11,23 +11,21 @@ export function PortfolioMetrics({ summary }: { summary: PortfolioSummary }) {
     formatCurrency(value, summary.mainCurrency, signed ? { signDisplay: 'exceptZero' } : {});
   const totalGain = summary.totalValue - summary.netInvested;
   const metrics = [
-    { label: 'Total value', value: format(summary.totalValue), caption: 'Cash and holdings' },
+    {
+      label: 'Total value',
+      value: format(summary.totalValue),
+      caption: `${format(summary.holdingsValue)} in holdings, ${format(summary.cash)} in cash`,
+    },
     {
       label: 'Net invested',
       value: format(summary.netInvested),
-      caption: 'Deposits minus withdrawals',
+      caption: 'Deposits minus withdrawals, at the exchange rate of each day',
     },
     {
       label: 'Total gain',
       value: format(totalGain, true),
       change: getChange(totalGain, summary.netInvested),
       caption: 'Total value minus net invested',
-    },
-    {
-      label: 'Unrealized gain',
-      value: format(summary.unrealizedGain, true),
-      change: getChange(summary.unrealizedGain, summary.holdingsValue - summary.unrealizedGain),
-      caption: 'Of the holdings over their average cost',
     },
     {
       label: 'Dividends',

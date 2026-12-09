@@ -23,6 +23,7 @@ export function HoldingsTable({ holdings, mainCurrency }: HoldingsTableProps) {
   const getDrawerHref = useDrawerHref();
   const columns = useMemo(() => {
     const total = holdings.reduce((sum, holding) => sum + holding.value, 0);
+    const hasAccounts = new Set(holdings.map((holding) => holding.accountName)).size > 1;
     const format = (value: number, options: Intl.NumberFormatOptions = {}) =>
       formatCurrency(value, mainCurrency, options);
 
@@ -39,12 +40,15 @@ export function HoldingsTable({ holdings, mainCurrency }: HoldingsTableProps) {
           </div>
         ),
       }),
-      columnHelper.accessor('accountName', {
-        header: 'Account',
+      columnHelper.accessor((holding) => (hasAccounts ? holding.accountName : holding.currency), {
+        id: 'account',
+        header: hasAccounts ? 'Account' : 'Currency',
         cell: ({ row: { original: holding } }) => (
           <div className="whitespace-nowrap">
-            {holding.accountName}
-            <div className="text-xs text-muted-foreground">{holding.currency.toUpperCase()}</div>
+            {hasAccounts && holding.accountName}
+            <div className={hasAccounts ? 'text-xs text-muted-foreground' : undefined}>
+              {holding.currency.toUpperCase()}
+            </div>
           </div>
         ),
       }),

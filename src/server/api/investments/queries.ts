@@ -1,10 +1,12 @@
 import 'server-only';
 
-import { subDays } from 'date-fns';
+import { min, subDays } from 'date-fns';
 import { and, asc, desc, eq, gte, inArray, ne, or, sql, sum } from 'drizzle-orm';
+import { cacheLife } from 'next/cache';
 
 import { createApiContext, createApiQuery } from '@/lib/api';
 import { reducePortfolio } from '@/lib/investments/portfolio';
+import { fetchFxSeries } from '@/lib/market-data';
 import { toMainCurrency } from '@/lib/utils/currencies';
 import { formatUtcDay } from '@/lib/utils/formatters';
 import { groupBy } from '@/lib/utils/group-by';
@@ -160,16 +162,58 @@ export const getHoldings = createApiQuery<void, Holding[]>(async () => {
  */
 export const getPortfolioSummary = createApiQuery<void, PortfolioSummary | null>(async () => {
   'use cache: private';
-  const [subaccounts, holdings, { mainCurrency, mapper }] = await Promise.all([
+  const [subaccounts, holdings, history, { mainCurrency, mapper }] = await Promise.all([
     getBrokerSubaccounts(),
     getHoldings(),
+    getPortfolioHistory(),
     getMainCurrencyWithMapper(),
   ]);
 
   return subaccounts.length
-    ? summarizePortfolio({ subaccounts, holdings, mainCurrency, mapper, now: new Date() })
+    ? summarizePortfolio({
+        subaccounts,
+        holdings,
+        netInvested: history.at(-1)?.netInvested ?? 0,
+        mainCurrency,
+        mapper,
+        now: new Date(),
+      })
     : null;
 });
+
+async function fetchCachedFxSeries(base: string, quotes: string[], from: string) {
+  'use cache: remote';
+  cacheLife('hours');
+  return fetchFxSeries(base, quotes, new Date(from));
+}
+
+/** The daily rates from the main currency to the other currencies of the broker subaccounts */
+const getHistoricalRates = createApiQuery<void, Record<string, Record<string, number>>>(
+  async () => {
+    'use cache: private';
+    const [subaccounts, { mainCurrency }] = await Promise.all([
+      getBrokerSubaccounts(),
+      getMainCurrencyWithMapper(),
+    ]);
+    const currencies = [...new Set(subaccounts.map((subaccount) => subaccount.currency))]
+      .filter((currency) => currency !== mainCurrency)
+      .toSorted();
+    const dates = subaccounts.flatMap((subaccount) =>
+      subaccount.entries.map((entry) => entry.startedDate),
+    );
+    if (!currencies.length || !dates.length) {
+      return {};
+    }
+
+    // Without them, the history falls back to today's rates
+    return fetchCachedFxSeries(mainCurrency, currencies, formatUtcDay(min(dates))).catch(
+      (error) => {
+        console.error('Failed to fetch the historical exchange rates:', error);
+        return {};
+      },
+    );
+  },
+);
 
 /**
  * Returns the sum of each broker subaccount's transactions per day, and of its deposits and
@@ -218,13 +262,14 @@ const getDailyRows = createApiQuery<
  */
 export const getPortfolioHistory = createApiQuery<void, PortfolioHistoryPoint[]>(async () => {
   'use cache: private';
-  const [subaccounts, rows, { mapper }] = await Promise.all([
+  const [subaccounts, rows, fx, { mapper }] = await Promise.all([
     getBrokerSubaccounts(),
     getDailyRows(),
+    getHistoricalRates(),
     getMainCurrencyWithMapper(),
   ]);
 
-  return toPortfolioHistory({ subaccounts, ...rows, mapper, to: formatUtcDay(new Date()) });
+  return toPortfolioHistory({ subaccounts, ...rows, mapper, fx, to: formatUtcDay(new Date()) });
 });
 
 /**
@@ -233,10 +278,11 @@ export const getPortfolioHistory = createApiQuery<void, PortfolioHistoryPoint[]>
  */
 export const getPortfolioReturns = createApiQuery<void, PortfolioReturns>(async () => {
   'use cache: private';
-  const [subaccounts, history, { days, valuations }, { mapper }] = await Promise.all([
+  const [subaccounts, history, { days, valuations }, fx, { mapper }] = await Promise.all([
     getBrokerSubaccounts(),
     getPortfolioHistory(),
     getDailyRows(),
+    getHistoricalRates(),
     getMainCurrencyWithMapper(),
   ]);
   const now = new Date();
@@ -251,6 +297,7 @@ export const getPortfolioReturns = createApiQuery<void, PortfolioReturns>(async 
           days: days.filter((item) => ids.has(item.subaccountId)),
           valuations: valuations.filter((item) => ids.has(item.subaccountId)),
           mapper,
+          fx,
           to: formatUtcDay(now),
         });
         return {

@@ -59,7 +59,7 @@ export async function ReturnsCard() {
   );
 }
 
-function ReturnValue({ value }: { value: number | null }) {
+export function ReturnValue({ value }: { value: number | null }) {
   if (value === null) {
     return (
       <Tooltip>

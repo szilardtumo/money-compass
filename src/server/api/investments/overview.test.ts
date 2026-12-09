@@ -6,11 +6,13 @@ import {
   BrokerSubaccount,
   DividendPayment,
   getReturns,
+  getYearlyGains,
   groupDividends,
   Holding,
   isPriceStale,
   summarizePortfolio,
   sumMarketGains,
+  toPortfolioHistory,
   toReturnFlows,
 } from './overview';
 
@@ -94,26 +96,27 @@ describe('summarizePortfolio', () => {
     const summary = summarizePortfolio({
       subaccounts,
       holdings,
+      netInvested: 2050,
       mainCurrency: 'eur',
       mapper: { eur: 1, usd: 0.5 },
       now: new Date('2026-11-15'),
     });
 
-    // Value: 200 + 1100 + (100 + 2000) * 0.5. Net invested: 1000 + 500 - 200 + 1500 * 0.5.
+    // Value: 200 + 1100 + (100 + 2000) * 0.5.
     // Dividends: 30 - 4.5 + (20 - 3) * 0.5, without the one from 2025-01-01.
     expect(summary).toEqual({
       mainCurrency: 'eur',
       totalValue: 2350,
       holdingsValue: 2100,
+      cash: 250,
       netInvested: 2050,
-      unrealizedGain: 250,
       dividends: 34,
       dayChange: 6,
       allocation: [
-        { account: 'IBKR', currency: 'eur', kind: 'etf', value: 1100 },
-        { account: 'Broker', currency: 'usd', kind: 'stock', value: 1000 },
-        { account: 'IBKR', currency: 'eur', kind: 'cash', value: 200 },
-        { account: 'Broker', currency: 'usd', kind: 'cash', value: 50 },
+        { account: 'IBKR', holding: 'SYM', currency: 'eur', kind: 'etf', value: 1100 },
+        { account: 'Broker', holding: 'SYM', currency: 'usd', kind: 'stock', value: 1000 },
+        { account: 'IBKR', holding: 'Cash', currency: 'eur', kind: 'cash', value: 200 },
+        { account: 'Broker', holding: 'Cash', currency: 'usd', kind: 'cash', value: 50 },
       ],
     });
   });
@@ -149,12 +152,10 @@ describe('groupDividends', () => {
       now: new Date('2026-11-15'),
     });
 
-    // 2024-11 is 24 months back, one month too old
-    expect(dividends.months).toHaveLength(24);
-    expect(dividends.months[0]).toEqual({ month: '2024-12', amount: 0 });
+    expect(dividends.months).toHaveLength(12);
+    expect(dividends.months[0]).toEqual({ month: '2025-12', amount: 0 });
     expect(dividends.months.at(-1)).toEqual({ month: '2026-11', amount: 4 });
     expect(dividends.months.filter((item) => item.amount)).toEqual([
-      { month: '2025-02', amount: 8.5 },
       { month: '2026-08', amount: 23.8 },
       { month: '2026-11', amount: 4 },
     ]);
@@ -202,6 +203,41 @@ describe('toReturnFlows', () => {
     expect(toReturnFlows([{ date: '2026-11-15', value: 0, netInvested: 0 }], '2026-01-01')).toEqual(
       [{ date: new Date('2026-11-15'), amount: 0 }],
     );
+  });
+});
+
+describe('toPortfolioHistory', () => {
+  it("values each day at its exchange rate, a day without one at the last, and today at today's", () => {
+    // 1 GBP was 1.25 EUR on January 1 and is 1.2 EUR today
+    const history = toPortfolioHistory({
+      subaccounts: [{ id: 'gbp', currency: 'gbp' }],
+      days: [{ subaccountId: 'gbp', date: '2026-01-01', amount: 100, contributions: 100 }],
+      valuations: [],
+      mapper: { eur: 1, gbp: 1.2 },
+      fx: { '2026-01-01': { gbp: 0.8 } },
+      to: '2026-01-03',
+    });
+    expect(history).toEqual([
+      { date: '2026-01-01', value: 125, netInvested: 125 },
+      { date: '2026-01-02', value: 125, netInvested: 125 },
+      { date: '2026-01-03', value: 120, netInvested: 125 },
+    ]);
+  });
+});
+
+describe('getYearlyGains', () => {
+  it('takes the money added in a year out of its change in value, the latest year first', () => {
+    const gains = getYearlyGains([
+      { date: '2025-01-01', value: 1000, netInvested: 1000 },
+      { date: '2025-07-01', value: 1550, netInvested: 1500 },
+      { date: '2026-01-01', value: 1400, netInvested: 1300 },
+      { date: '2026-11-15', value: 1700, netInvested: 1300 },
+    ]);
+    expect(gains).toMatchObject([
+      { year: '2026', startValue: 1550, added: -200, endValue: 1700, gain: 350 },
+      { year: '2025', startValue: 0, added: 1500, endValue: 1550, gain: 50 },
+    ]);
+    expect(gains[0].return).toBeGreaterThan(0);
   });
 });
 

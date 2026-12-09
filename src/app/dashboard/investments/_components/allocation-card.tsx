@@ -16,9 +16,10 @@ const KIND_LABELS = {
 } satisfies Record<Slice['kind'], string>;
 
 const GROUPINGS = [
-  { label: 'Account', getName: (slice: Slice) => slice.account },
   { label: 'Currency', getName: (slice: Slice) => slice.currency.toUpperCase() },
+  { label: 'Holding', getName: (slice: Slice) => slice.holding },
   { label: 'Kind', getName: (slice: Slice) => KIND_LABELS[slice.kind] },
+  { label: 'Account', getName: (slice: Slice) => slice.account },
 ];
 
 export function AllocationCard({ summary }: { summary: PortfolioSummary }) {
@@ -28,7 +29,7 @@ export function AllocationCard({ summary }: { summary: PortfolioSummary }) {
         <CardTitle>Allocation</CardTitle>
       </CardHeader>
       <CardContent>
-        <Tabs defaultValue="Account">
+        <Tabs defaultValue="Currency">
           <TabsList>
             {GROUPINGS.map(({ label }) => (
               <TabsTrigger key={label} value={label}>

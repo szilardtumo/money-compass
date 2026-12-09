@@ -63,9 +63,9 @@ export interface PortfolioSummary {
   /** The cash and the holdings */
   totalValue: number;
   holdingsValue: number;
-  /** Deposits minus withdrawals */
+  cash: number;
+  /** Deposits minus withdrawals, each at the exchange rate of its day */
   netInvested: number;
-  unrealizedGain: number;
   /** Of the last 12 months, after withholding tax */
   dividends: number;
   /** Of the holdings since the previous close */
@@ -73,6 +73,8 @@ export interface PortfolioSummary {
   /** The holdings and the cash, each with what it is grouped by */
   allocation: {
     account: string;
+    /** The symbol, or "Cash" */
+    holding: string;
     currency: string;
     kind: Holding['kind'] | 'cash';
     value: number;
@@ -89,12 +91,14 @@ export interface PortfolioHistoryPoint {
 export function summarizePortfolio({
   subaccounts,
   holdings,
+  netInvested,
   mainCurrency,
   mapper,
   now,
 }: {
   subaccounts: BrokerSubaccount[];
   holdings: Holding[];
+  netInvested: number;
   mainCurrency: string;
   mapper: CurrencyMapper;
   now: Date;
@@ -116,8 +120,8 @@ export function summarizePortfolio({
       subaccounts.map((subaccount) => inMain(subaccount, subaccount.cash + subaccount.marketValue)),
     ),
     holdingsValue: sum(holdings.map((holding) => holding.value)),
-    netInvested: sumEntries((entry) => entry.type === 'deposit' || entry.type === 'withdrawal'),
-    unrealizedGain: sum(holdings.map((holding) => holding.unrealizedGain)),
+    cash: sum(subaccounts.map((subaccount) => inMain(subaccount, subaccount.cash))),
+    netInvested,
     dividends: sumEntries(
       (entry) =>
         (entry.type === 'dividend' || entry.type === 'withholding_tax') &&
@@ -127,12 +131,14 @@ export function summarizePortfolio({
     allocation: [
       ...holdings.map((holding) => ({
         account: holding.accountName,
+        holding: holding.symbol,
         currency: holding.currency,
         kind: holding.kind,
         value: holding.value,
       })),
       ...subaccounts.map((subaccount) => ({
         account: subaccount.accountName,
+        holding: 'Cash',
         currency: subaccount.currency,
         kind: 'cash' as const,
         value: inMain(subaccount, subaccount.cash),
@@ -143,30 +149,36 @@ export function summarizePortfolio({
 
 /**
  * The value and the net invested of the subaccounts at each day's end, from their first
- * transaction to `to`.
+ * transaction to `to`. Each day is at its exchange rates, and `to` at today's, like the summary.
  *
  * @param days The sum of each subaccount's transactions per day, and of its deposits and
  * withdrawals
+ * @param fx The rates from the main currency by date. A day without them, like a weekend, keeps
+ * the last ones, and a day before them has today's.
  */
 export function toPortfolioHistory({
   subaccounts,
   days,
   valuations,
   mapper,
+  fx = {},
   to,
 }: {
   subaccounts: Pick<BrokerSubaccount, 'id' | 'currency'>[];
   days: { subaccountId: string; date: string; amount: number; contributions: number }[];
   valuations: { subaccountId: string; date: string; marketValue: number }[];
   mapper: CurrencyMapper;
+  fx?: Record<string, Record<string, number>>;
   to: string;
 }): PortfolioHistoryPoint[] {
-  const rates = Object.fromEntries(
-    subaccounts.map((item) => [
-      item.id,
-      toMainCurrency({ amount: 1, currency: item.currency }, mapper),
-    ]),
-  );
+  const currencies = Object.fromEntries(subaccounts.map((item) => [item.id, item.currency]));
+  const fromMain: Record<string, number> = {};
+  const rate = (subaccountId: string, date: string) => {
+    const currency = currencies[subaccountId];
+    return date !== to && fromMain[currency]
+      ? 1 / fromMain[currency]
+      : toMainCurrency({ amount: 1, currency }, mapper);
+  };
   const daysByDate = groupBy(days, (item) => item.date);
   const valuationsByDate = groupBy(valuations, (item) => item.date);
   const cash: Record<string, number> = {};
@@ -176,9 +188,10 @@ export function toPortfolioHistory({
 
   const first = days.map((item) => item.date).toSorted()[0];
   for (let date = first; date && date <= to; date = nextDay(date)) {
+    Object.assign(fromMain, fx[date]);
     for (const item of daysByDate[date] ?? []) {
       cash[item.subaccountId] = (cash[item.subaccountId] ?? 0) + item.amount;
-      netInvested += item.contributions * rates[item.subaccountId];
+      netInvested += item.contributions * rate(item.subaccountId, date);
     }
     for (const item of valuationsByDate[date] ?? []) {
       marketValues[item.subaccountId] = item.marketValue;
@@ -186,7 +199,7 @@ export function toPortfolioHistory({
     points.push({
       date,
       value: subaccounts.reduce(
-        (total, { id }) => total + ((cash[id] ?? 0) + (marketValues[id] ?? 0)) * rates[id],
+        (total, { id }) => total + ((cash[id] ?? 0) + (marketValues[id] ?? 0)) * rate(id, date),
         0,
       ),
       netInvested,
@@ -281,7 +294,7 @@ export interface SecurityName {
 
 /** Dividends after withholding tax, in the main currency */
 export interface DividendSummary {
-  /** The last 24 months, oldest first, like "2026-11" */
+  /** The last 12 months, oldest first, like "2026-11" */
   months: { month: string; amount: number }[];
   /** Of the last 12 months, like the summary's dividends */
   total: number;
@@ -324,8 +337,8 @@ export function groupDividends({
   );
 
   return {
-    months: Array.from({ length: 24 }, (_, index) => {
-      const month = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 23 + index))
+    months: Array.from({ length: 12 }, (_, index) => {
+      const month = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 11 + index))
         .toISOString()
         .slice(0, 7);
       return { month, amount: sum(byMonth[month] ?? []) };
@@ -368,4 +381,38 @@ export function getReturns(history: PortfolioHistoryPoint[], now: Date): Returns
     YTD: xirr(toReturnFlows(history, `${now.getUTCFullYear()}-01-01`)),
     All: xirr(toReturnFlows(history)),
   };
+}
+
+/** A calendar year of the history, in the main currency */
+export interface YearlyGain {
+  year: string;
+  startValue: number;
+  /** Deposits minus withdrawals */
+  added: number;
+  endValue: number;
+  gain: number;
+  /** Money-weighted, like the returns, or null without one */
+  return: number | null;
+}
+
+/** The gain of each calendar year of the history, the latest first */
+export function getYearlyGains(history: PortfolioHistoryPoint[]): YearlyGain[] {
+  const years = [...new Set(history.map((point) => point.date.slice(0, 4)))];
+  return years
+    .map((year) => {
+      const before = history.findLast((point) => point.date < `${year}-01-01`);
+      const untilEnd = history.filter((point) => point.date <= `${year}-12-31`);
+      const end = untilEnd.at(-1)!;
+      const startValue = before?.value ?? 0;
+      const added = end.netInvested - (before?.netInvested ?? 0);
+      return {
+        year,
+        startValue,
+        added,
+        endValue: end.value,
+        gain: end.value - startValue - added,
+        return: xirr(toReturnFlows(untilEnd, `${year}-01-01`)),
+      };
+    })
+    .toReversed();
 }

@@ -108,7 +108,11 @@ export function NetWorthChangesCardClient({
   );
 }
 
-function ChangeTooltip({ active, payload, label }: ComponentProps<typeof ChartTooltipContent>) {
+export function ChangeTooltip({
+  active,
+  payload,
+  label,
+}: ComponentProps<typeof ChartTooltipContent>) {
   const lines: [string, string][] | undefined = payload?.[0]?.payload.lines;
   if (!active || !lines) {
     return null;
