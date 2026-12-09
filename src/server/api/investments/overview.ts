@@ -209,6 +209,14 @@ export function toPortfolioHistory({
   return points;
 }
 
+/** Of a month, in the main currency */
+export interface MarketGain {
+  /** The change in the value of the holdings, apart from buying and selling them */
+  gain: number;
+  /** Buys minus sells */
+  bought: number;
+}
+
 /**
  * Returns the market gains of the subaccounts by month, like "2026-10", in the main currency: the
  * change in their market value plus their buys and sells, so buying shares with cash gains nothing.
@@ -221,25 +229,26 @@ export function sumMarketGains({
   subaccounts: Pick<BrokerSubaccount, 'id' | 'currency' | 'entries'>[];
   valuations: { subaccountId: string; date: string; marketValue: number }[];
   mapper: CurrencyMapper;
-}): Record<string, number> {
-  const gains: Record<string, number> = {};
+}): Record<string, MarketGain> {
+  const gains: Record<string, MarketGain> = {};
   const valuationsBySubaccount = groupBy(valuations, (item) => item.subaccountId);
 
   for (const { id, currency, entries } of subaccounts) {
-    const add = (date: string, amount: number) => {
-      const month = date.slice(0, 7);
-      gains[month] = (gains[month] ?? 0) + toMainCurrency({ amount, currency }, mapper);
+    const add = (date: string, key: keyof MarketGain, amount: number) => {
+      const month = (gains[date.slice(0, 7)] ??= { gain: 0, bought: 0 });
+      month[key] += toMainCurrency({ amount, currency }, mapper);
     };
     let previous = 0;
     for (const { date, marketValue } of (valuationsBySubaccount[id] ?? []).toSorted((a, b) =>
       a.date.localeCompare(b.date),
     )) {
-      add(date, marketValue - previous);
+      add(date, 'gain', marketValue - previous);
       previous = marketValue;
     }
     for (const entry of entries) {
       if (entry.type === 'buy' || entry.type === 'sell') {
-        add(formatUtcDay(entry.startedDate), entry.amount);
+        add(formatUtcDay(entry.startedDate), 'gain', entry.amount);
+        add(formatUtcDay(entry.startedDate), 'bought', -entry.amount);
       }
     }
   }
@@ -302,19 +311,6 @@ export interface DividendSummary {
   bySecurity: { security: SecurityName | null; amount: number }[];
 }
 
-export const RETURN_RANGES = ['1Y', 'YTD', 'All'] as const;
-
-/**
- * Money-weighted returns, like 0.1 for 10%, or null when the flows have none. Annual over a year or
- * more, and of the period itself over less.
- */
-export type Returns = Record<(typeof RETURN_RANGES)[number], number | null>;
-
-export interface PortfolioReturns {
-  total: Returns;
-  accounts: { id: string; name: string; returns: Returns }[];
-}
-
 /** IBKR starts a dividend's description with the security, like "AAPL(US0378331005) CASH DIVIDEND" */
 export const isPaymentOf = (payment: DividendPayment, security: Pick<SecurityName, 'isin'>) =>
   !!payment.isin && payment.isin === security.isin;
@@ -375,44 +371,57 @@ export function toReturnFlows(history: PortfolioHistoryPoint[], from?: string): 
   return flows;
 }
 
-export function getReturns(history: PortfolioHistoryPoint[], now: Date): Returns {
-  return {
-    '1Y': xirr(toReturnFlows(history, formatUtcDay(subYears(now, 1)))),
-    YTD: xirr(toReturnFlows(history, `${now.getUTCFullYear()}-01-01`)),
-    All: xirr(toReturnFlows(history)),
-  };
-}
-
-/** A calendar year of the history, in the main currency */
+/** A calendar year of the history, or all of it, in the main currency */
 export interface YearlyGain {
+  /** Like "2026", or "All time" */
   year: string;
   startValue: number;
   /** Deposits minus withdrawals */
   added: number;
   endValue: number;
   gain: number;
-  /** Money-weighted, like the returns, or null without one */
+  /**
+   * Money-weighted, like 0.1 for 10%, or null without one. Annual over a year or more, and of the
+   * period itself over less.
+   */
   return: number | null;
 }
 
-/** The gain of each calendar year of the history, the latest first */
+/** The gain of each calendar year of the history, the latest first, then of all of it */
 export function getYearlyGains(history: PortfolioHistoryPoint[]): YearlyGain[] {
   const years = [...new Set(history.map((point) => point.date.slice(0, 4)))];
-  return years
-    .map((year) => {
-      const before = history.findLast((point) => point.date < `${year}-01-01`);
-      const untilEnd = history.filter((point) => point.date <= `${year}-12-31`);
-      const end = untilEnd.at(-1)!;
-      const startValue = before?.value ?? 0;
-      const added = end.netInvested - (before?.netInvested ?? 0);
-      return {
-        year,
-        startValue,
-        added,
-        endValue: end.value,
-        gain: end.value - startValue - added,
-        return: xirr(toReturnFlows(untilEnd, `${year}-01-01`)),
-      };
-    })
-    .toReversed();
+  const last = history.at(-1);
+  const allTime: YearlyGain[] =
+    years.length > 1 && last
+      ? [
+          {
+            year: 'All time',
+            startValue: 0,
+            added: last.netInvested,
+            endValue: last.value,
+            gain: last.value - last.netInvested,
+            return: xirr(toReturnFlows(history)),
+          },
+        ]
+      : [];
+  return [
+    ...years
+      .map((year) => {
+        const before = history.findLast((point) => point.date < `${year}-01-01`);
+        const untilEnd = history.filter((point) => point.date <= `${year}-12-31`);
+        const end = untilEnd.at(-1)!;
+        const startValue = before?.value ?? 0;
+        const added = end.netInvested - (before?.netInvested ?? 0);
+        return {
+          year,
+          startValue,
+          added,
+          endValue: end.value,
+          gain: end.value - startValue - added,
+          return: xirr(toReturnFlows(untilEnd, `${year}-01-01`)),
+        };
+      })
+      .toReversed(),
+    ...allTime,
+  ];
 }

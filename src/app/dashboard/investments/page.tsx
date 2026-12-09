@@ -18,7 +18,6 @@ import { DividendsCard } from './_components/dividends-card';
 import { HoldingsCard } from './_components/holdings-card';
 import { PortfolioHistoryCard } from './_components/portfolio-history-card';
 import { PortfolioMetrics } from './_components/portfolio-metrics';
-import { ReturnsCard } from './_components/returns-card';
 import { YearlyGainsCard } from './_components/yearly-gains-card';
 
 export default function InvestmentsPage() {
@@ -76,11 +75,8 @@ async function InvestmentsOverview() {
         <Suspense fallback={<Skeleton className="h-[480px]" />}>
           <DividendsCard />
         </Suspense>
-        <Suspense fallback={<Skeleton className="h-[240px]" />}>
-          <ReturnsCard />
-        </Suspense>
+        <AllocationCard summary={summary} />
       </div>
-      <AllocationCard summary={summary} />
     </>
   );
 }

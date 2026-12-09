@@ -90,7 +90,7 @@ export function DrawerSheet({
             {actions}
           </div>
           {period && <PeriodPicker period={period} className="justify-between" />}
-          <div className="flex items-end gap-6">
+          <div className="flex flex-wrap items-end gap-x-6 gap-y-3">
             {stats.map((stat) => (
               <div key={stat.label}>
                 <p className="text-xs text-muted-foreground">{stat.label}</p>

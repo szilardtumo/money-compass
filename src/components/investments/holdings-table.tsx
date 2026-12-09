@@ -83,7 +83,7 @@ export function HoldingsTable({ holdings, mainCurrency }: HoldingsTableProps) {
         cell: ({ getValue }) => formatPercent(getValue(), { maximumFractionDigits: 1 }),
       }),
       columnHelper.accessor('unrealizedGain', {
-        header: 'Gain',
+        header: 'Gain since bought',
         meta: { align: 'right' },
         cell: ({ row: { original: holding } }) => {
           const cost = holding.value - holding.unrealizedGain;

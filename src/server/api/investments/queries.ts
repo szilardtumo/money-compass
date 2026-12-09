@@ -16,13 +16,12 @@ import {
   BrokerSubaccount,
   DividendPayment,
   DividendSummary,
-  getReturns,
   groupDividends,
   Holding,
   HoldingDetail,
   isPaymentOf,
+  MarketGain,
   PortfolioHistoryPoint,
-  PortfolioReturns,
   PortfolioSummary,
   summarizePortfolio,
   sumMarketGains,
@@ -273,47 +272,43 @@ export const getPortfolioHistory = createApiQuery<void, PortfolioHistoryPoint[]>
 });
 
 /**
- * Returns the money-weighted return of each broker account and of all of them, over the last year,
- * this year and all time.
+ * Returns the daily value and net invested of each broker account, like the portfolio history.
  */
-export const getPortfolioReturns = createApiQuery<void, PortfolioReturns>(async () => {
+export const getAccountHistories = createApiQuery<
+  void,
+  { id: string; name: string; history: PortfolioHistoryPoint[] }[]
+>(async () => {
   'use cache: private';
-  const [subaccounts, history, { days, valuations }, fx, { mapper }] = await Promise.all([
+  const [subaccounts, { days, valuations }, fx, { mapper }] = await Promise.all([
     getBrokerSubaccounts(),
-    getPortfolioHistory(),
     getDailyRows(),
     getHistoricalRates(),
     getMainCurrencyWithMapper(),
   ]);
-  const now = new Date();
 
-  return {
-    total: getReturns(history, now),
-    accounts: Object.values(groupBy(subaccounts, (subaccount) => subaccount.accountId)).map(
-      (accountSubaccounts) => {
-        const ids = new Set(accountSubaccounts.map((subaccount) => subaccount.id));
-        const accountHistory = toPortfolioHistory({
+  return Object.values(groupBy(subaccounts, (subaccount) => subaccount.accountId)).map(
+    (accountSubaccounts) => {
+      const ids = new Set(accountSubaccounts.map((subaccount) => subaccount.id));
+      return {
+        id: accountSubaccounts[0].accountId,
+        name: accountSubaccounts[0].accountName,
+        history: toPortfolioHistory({
           subaccounts: accountSubaccounts,
           days: days.filter((item) => ids.has(item.subaccountId)),
           valuations: valuations.filter((item) => ids.has(item.subaccountId)),
           mapper,
           fx,
-          to: formatUtcDay(now),
-        });
-        return {
-          id: accountSubaccounts[0].accountId,
-          name: accountSubaccounts[0].accountName,
-          returns: getReturns(accountHistory, now),
-        };
-      },
-    ),
-  };
+          to: formatUtcDay(new Date()),
+        }),
+      };
+    },
+  );
 });
 
 /**
  * Returns the market gains of the broker accounts by month, like "2026-10", in the main currency.
  */
-export const getMarketGains = createApiQuery<void, Record<string, number>>(async () => {
+export const getMarketGains = createApiQuery<void, Record<string, MarketGain>>(async () => {
   'use cache: private';
   const { db } = await createApiContext();
   const [subaccounts, { mapper }] = await Promise.all([

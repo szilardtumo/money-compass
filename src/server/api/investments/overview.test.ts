@@ -5,7 +5,6 @@ import { InvestmentEntry } from '@/lib/types/investments.types';
 import {
   BrokerSubaccount,
   DividendPayment,
-  getReturns,
   getYearlyGains,
   groupDividends,
   Holding,
@@ -236,23 +235,19 @@ describe('getYearlyGains', () => {
     expect(gains).toMatchObject([
       { year: '2026', startValue: 1550, added: -200, endValue: 1700, gain: 350 },
       { year: '2025', startValue: 0, added: 1500, endValue: 1550, gain: 50 },
+      { year: 'All time', startValue: 0, added: 1300, endValue: 1700, gain: 400 },
     ]);
     expect(gains[0].return).toBeGreaterThan(0);
   });
-});
 
-describe('getReturns', () => {
   it('returns the gain of the first days of a year without annualizing it', () => {
     // 1000 deposited on December 31 is worth 1037 on January 2
-    const history = [
+    const [year] = getYearlyGains([
       { date: '2025-12-31', value: 1000, netInvested: 1000 },
       { date: '2026-01-01', value: 1010, netInvested: 1000 },
       { date: '2026-01-02', value: 1037, netInvested: 1000 },
-    ];
-    const returns = getReturns(history, new Date('2026-01-02T12:00:00Z'));
-    expect(returns['1Y']).toBeCloseTo(0.037, 8);
-    expect(returns.YTD).toBeCloseTo(0.037, 8);
-    expect(returns.All).toBeCloseTo(0.037, 8);
+    ]);
+    expect(year.return).toBeCloseTo(0.037, 8);
   });
 });
 
@@ -311,6 +306,10 @@ describe('sumMarketGains', () => {
     });
 
     // January: 1100 - 0 - 1000. February: 1050 - 1100. March: 600 - 1050 + 525. Halved to euros.
-    expect(gains).toEqual({ '2026-01': 50, '2026-02': -25, '2026-03': 37.5 });
+    expect(gains).toEqual({
+      '2026-01': { gain: 50, bought: 500 },
+      '2026-02': { gain: -25, bought: 0 },
+      '2026-03': { gain: 37.5, bought: -262.5 },
+    });
   });
 });

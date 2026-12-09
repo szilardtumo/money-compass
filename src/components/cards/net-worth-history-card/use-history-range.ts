@@ -1,5 +1,6 @@
 'use client';
 
+import { endOfMonth, max, subMonths } from 'date-fns';
 import { useSearchParams } from 'next/navigation';
 
 import { formatDate } from '@/lib/utils/formatters';
@@ -22,21 +23,25 @@ export function useHistoryRange() {
   return [range, setRange] as const;
 }
 
+const RANGE_MONTHS = { '6M': 6, '1Y': 12, YTD: new Date().getUTCMonth(), All: Infinity };
+
 /**
  * The monthly points of the range. A point is the balance at the end of its month, so the range
  * starts with the one before it.
  */
 export function sliceHistory<T>(history: T[], range: HistoryRange) {
-  const months = { '6M': 6, '1Y': 12, YTD: new Date().getUTCMonth(), All: Infinity }[range];
-  return history.slice(-(months + 2));
+  return history.slice(-(RANGE_MONTHS[range] + 2));
 }
 
-/** Like "in a year", for the change over the range */
+/**
+ * Like "since 30 Nov 2025": the end of the month before the range, which its change compares with.
+ * `firstDate` is the first month of the whole history.
+ */
 export function getRangeLabel(range: HistoryRange, firstDate: Date | undefined) {
-  return {
-    '6M': 'in 6 months',
-    '1Y': 'in a year',
-    YTD: 'this year',
-    All: firstDate && `since ${formatDate(firstDate, 'MMMM yyyy')}`,
-  }[range];
+  if (!firstDate) {
+    return undefined;
+  }
+  const start =
+    range === 'All' ? firstDate : max([firstDate, subMonths(new Date(), RANGE_MONTHS[range] + 1)]);
+  return `since ${formatDate(endOfMonth(start), 'd MMM yyyy')}`;
 }

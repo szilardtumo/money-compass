@@ -10,12 +10,22 @@ import {
 } from '@/components/cards/net-worth-history-card/use-history-range';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { BarChart, ChartTooltipContent } from '@/components/ui/chart';
-import { formatCurrency } from '@/lib/utils/formatters';
+import { formatCurrency, formatPercent } from '@/lib/utils/formatters';
 import { formatPeriodLabel, parsePeriod } from '@/lib/utils/periods';
 
 interface NetWorthChangesCardClientProps {
   /** Every month of the history, like "2026-10", the oldest first */
-  months: { month: string; saved: number; marketGains: number; other: number }[];
+  months: {
+    month: string;
+    saved: number;
+    income: number;
+    marketGains: number;
+    /** The value of the holdings at the start of the month */
+    holdings: number;
+    /** Buys minus sells */
+    bought: number;
+    other: number;
+  }[];
   /** Of the first month of the history */
   firstDate: Date;
   /** Shows the market gains, which are always 0 without investments */
@@ -23,6 +33,9 @@ interface NetWorthChangesCardClientProps {
   mainCurrency: string;
   className?: string;
 }
+
+/** `invested` is the value of the holdings at the start plus what was bought */
+type Totals = Record<'saved' | 'income' | 'marketGains' | 'invested' | 'other', number>;
 
 const getColor = (value: number) =>
   value > 0 ? 'text-success' : value < 0 ? 'text-destructive' : undefined;
@@ -37,29 +50,51 @@ export function NetWorthChangesCardClient({
   const [range] = useHistoryRange();
   // Like the history card, which compares the range's last balance with the one before the range
   const months = sliceHistory(allMonths, range).slice(1);
-  const format = (value: number) =>
-    formatCurrency(value, mainCurrency, { maximumFractionDigits: 0, signDisplay: 'exceptZero' });
-  const getParts = (
-    item: Omit<(typeof months)[number], 'month'>,
-  ): (readonly [string, number])[] => [
-    ['Saved', item.saved],
-    ...(hasInvestments ? ([['Market gains', item.marketGains]] as const) : []),
-    ['Transfers and adjustments', item.other],
+  const format = (value: number, options: Intl.NumberFormatOptions = {}) =>
+    formatCurrency(value, mainCurrency, { maximumFractionDigits: 0, ...options });
+  const formatChange = (value: number) => format(value, { signDisplay: 'exceptZero' });
+  const percent = (value: number, base: number, options: Intl.NumberFormatOptions = {}) =>
+    base > 0 && formatPercent(value / base, { maximumFractionDigits: 1, ...options });
+  /** The label, the value, and what it is compared with */
+  const getParts = (item: Totals): (readonly [string, number, string | false])[] => [
+    [
+      'Saved',
+      item.saved,
+      item.income > 0 && `${percent(item.saved, item.income)} of ${format(item.income)} income`,
+    ],
+    ...(hasInvestments
+      ? ([
+          [
+            'Market gains',
+            item.marketGains,
+            item.invested > 0 &&
+              `${percent(item.marketGains, item.invested, { signDisplay: 'exceptZero' })} on ${format(item.invested)} in holdings`,
+          ],
+        ] as const)
+      : []),
+    ['Transfers and adjustments', item.other, false],
   ];
-  const sum = (key: 'saved' | 'marketGains' | 'other') =>
+  const sum = (key: 'saved' | 'income' | 'marketGains' | 'bought' | 'other') =>
     months.reduce((total, item) => total + item[key], 0);
-  const totals = { saved: sum('saved'), marketGains: sum('marketGains'), other: sum('other') };
+  const totals = {
+    saved: sum('saved'),
+    income: sum('income'),
+    marketGains: sum('marketGains'),
+    invested: (months[0]?.holdings ?? 0) + sum('bought'),
+    other: sum('other'),
+  };
 
   return (
     <Card className={className}>
       <CardHeader>
         <CardTitle>Where the change came from</CardTitle>
         <CardDescription>
-          The change {getRangeLabel(range, firstDate)}. Saved is income minus spending.{' '}
+          The change {getRangeLabel(range, firstDate)}, and each month&apos;s in the chart. Saved is
+          income minus spending.{' '}
           {hasInvestments &&
             'Market gains are the change in the value of your holdings, apart from buying and selling them. '}
-          Transfers and adjustments are the transactions excluded from analytics, like investments,
-          currency exchanges and balance corrections.
+          Transfers and adjustments are the transactions excluded from analytics, like top-ups from
+          accounts you don&apos;t track, currency exchanges and balance corrections.
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-6">
@@ -70,12 +105,15 @@ export function NetWorthChangesCardClient({
           )}
         >
           {[
-            ['Net worth change', totals.saved + totals.marketGains + totals.other] as const,
+            ['Net worth change', totals.saved + totals.marketGains + totals.other, false] as const,
             ...getParts(totals),
-          ].map(([label, value]) => (
+          ].map(([label, value, note]) => (
             <div key={label}>
               <dt className="text-xs text-muted-foreground">{label}</dt>
-              <dd className={cn('text-lg font-semibold', getColor(value))}>{format(value)}</dd>
+              <dd className={cn('text-lg font-semibold', getColor(value))}>
+                {formatChange(value)}
+              </dd>
+              {note && <dd className="text-xs text-muted-foreground">{note}</dd>}
             </div>
           ))}
         </dl>
@@ -88,8 +126,10 @@ export function NetWorthChangesCardClient({
               Increase: change > 0 ? change : null,
               Decrease: change < 0 ? change : null,
               lines: [
-                ...getParts(item).map(([name, value]) => [name, format(value)]),
-                ['Net worth change', format(change)],
+                ...getParts({ ...item, invested: item.holdings + item.bought }).map(
+                  ([name, value, note]) => [name, formatChange(value), note],
+                ),
+                ['Net worth change', formatChange(change)],
               ],
             };
           })}
@@ -97,7 +137,7 @@ export function NetWorthChangesCardClient({
           categories={['Increase', 'Decrease']}
           colors={['var(--success)', 'var(--destructive)']}
           type="stacked"
-          valueFormatter={(value) => format(value as number)}
+          valueFormatter={(value) => formatChange(value as number)}
           yAxisWidth={72}
           showGridLines={false}
           showLegend={false}
@@ -113,7 +153,7 @@ export function ChangeTooltip({
   payload,
   label,
 }: ComponentProps<typeof ChartTooltipContent>) {
-  const lines: [string, string][] | undefined = payload?.[0]?.payload.lines;
+  const lines: [string, string, (string | false)?][] | undefined = payload?.[0]?.payload.lines;
   if (!active || !lines) {
     return null;
   }
@@ -121,15 +161,20 @@ export function ChangeTooltip({
   return (
     <div className="grid min-w-48 gap-1.5 rounded-lg border border-border/50 bg-background px-2.5 py-1.5 text-xs shadow-xl">
       <p className="font-medium">{label}</p>
-      {lines.map(([name, value], index) => (
-        <div
-          key={name}
-          className={cn('flex justify-between gap-3', index === lines.length - 1 && 'font-medium')}
-        >
-          <span className={index < lines.length - 1 ? 'text-muted-foreground' : undefined}>
-            {name}
-          </span>
-          <span className="font-mono tabular-nums">{value}</span>
+      {lines.map(([name, value, note], index) => (
+        <div key={name}>
+          <div
+            className={cn(
+              'flex justify-between gap-3',
+              index === lines.length - 1 && 'font-medium',
+            )}
+          >
+            <span className={index < lines.length - 1 ? 'text-muted-foreground' : undefined}>
+              {name}
+            </span>
+            <span className="font-mono tabular-nums">{value}</span>
+          </div>
+          {note && <p className="text-right text-muted-foreground">{note}</p>}
         </div>
       ))}
     </div>
