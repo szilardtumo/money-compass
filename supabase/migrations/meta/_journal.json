@@ -141,6 +141,13 @@
       "when": 1797022295025,
       "tag": "20261211205135_drop_valuation_cost_basis",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1797024443572,
+      "tag": "20261211212723_categorize_ibkr_transactions",
+      "breakpoints": true
     }
   ]
 }
