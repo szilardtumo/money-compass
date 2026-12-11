@@ -74,10 +74,22 @@ export const getMainCurrencyWithMapper = createApiQuery<
   return { mainCurrency: profile.mainCurrency, mapper: mainCurrencyMapper };
 });
 
-async function fetchCachedFxSeries(base: string, quotes: string[], from: string) {
+/** The daily rates from `base` since `from`, or none when Frankfurter fails */
+export async function fetchCachedFxSeries(
+  base: string,
+  quotes: string[],
+  from: string,
+): Promise<RateHistory> {
   'use cache: remote';
-  cacheLife('days');
-  return fetchFxSeries(base, quotes, new Date(from));
+  try {
+    const series = await fetchFxSeries(base, quotes, new Date(from));
+    cacheLife('days');
+    return series;
+  } catch (error) {
+    console.error('Failed to fetch the historical exchange rates:', error);
+    cacheLife('minutes');
+    return {};
+  }
 }
 
 /**
@@ -104,12 +116,7 @@ export const getRateHistory = createApiQuery<void, RateHistory>(async () => {
     return {};
   }
 
-  return fetchCachedFxSeries(mainCurrency, quotes, from.toISOString().slice(0, 10)).catch(
-    (error) => {
-      console.error('Failed to fetch the historical exchange rates:', error);
-      return {};
-    },
-  );
+  return fetchCachedFxSeries(mainCurrency, quotes, from.toISOString().slice(0, 10));
 });
 
 /**

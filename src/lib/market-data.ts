@@ -15,7 +15,7 @@ const YAHOO_SUFFIXES: Partial<Record<string, string>> = {
 };
 
 /** A close in the main unit of its currency, so pence become pounds */
-export interface DailyClose {
+interface DailyClose {
   date: string;
   close: number;
   currency: string;

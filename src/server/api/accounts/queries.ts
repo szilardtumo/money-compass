@@ -3,8 +3,8 @@ import 'server-only';
 import { desc, InferSelectModel } from 'drizzle-orm';
 
 import { createApiContext, createApiQuery } from '@/lib/api';
-import { MissingExchangeRateError } from '@/lib/api/errors';
 import { Account, Subaccount } from '@/lib/types/accounts.types';
+import { toMainCurrency } from '@/lib/utils/currencies';
 import { schema } from '@/server/db';
 
 import { getMainCurrencyWithMapper } from '../currencies/queries';
@@ -37,11 +37,6 @@ const mapAccountData = (
   const subaccounts: Subaccount[] = account.subaccounts.map((subaccount) => {
     const { cash = 0, marketValue = 0 } = subaccountBalances[subaccount.id] ?? {};
     const originalValue = cash + marketValue;
-    const exchangeRate = mainCurrencyMapper[subaccount.currency];
-
-    if (!exchangeRate) {
-      throw new MissingExchangeRateError(subaccount.currency);
-    }
 
     return {
       id: subaccount.id,
@@ -51,7 +46,10 @@ const mapAccountData = (
       cash,
       balance: {
         originalValue,
-        mainCurrencyValue: originalValue * exchangeRate,
+        mainCurrencyValue: toMainCurrency(
+          { amount: originalValue, currency: subaccount.currency },
+          mainCurrencyMapper,
+        ),
       },
       accountId: account.id,
     };

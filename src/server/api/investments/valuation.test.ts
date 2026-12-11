@@ -1,10 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { InvestmentEntry } from '@/lib/types/investments.types';
+import { createDayConverter } from '@/lib/utils/currencies';
 
 import { addMarketValue, MonthlyBalances, valuePortfolio } from './valuation';
 
 vi.mock('@/server/db', () => ({}));
+vi.mock('../currencies/queries', () => ({}));
+
+const eurOnly = createDayConverter({}, { eur: 1 });
 
 let sequence = 0;
 
@@ -21,6 +25,7 @@ function trade(
     subaccountId: 'eur',
     startedDate: new Date(date),
     sequence: ++sequence,
+    transactionId: `t${sequence}`,
     trade: { securityId, quantity, price },
   };
 }
@@ -36,6 +41,7 @@ describe('valuePortfolio', () => {
         subaccountId: 'eur',
         startedDate: new Date('2026-03-03'),
         sequence: ++sequence,
+        transactionId: `t${sequence}`,
       } as const,
     ];
     const closes = [
@@ -46,24 +52,24 @@ describe('valuePortfolio', () => {
     ];
 
     // 10 shares until the sell of 4 on March 5 leaves 6 at an average cost of 100
-    expect(valuePortfolio({ entries, closes, currency: 'eur', to: '2026-03-06' })).toEqual([
-      { date: '2026-03-02', marketValue: 1010, costBasis: 1000 },
-      { date: '2026-03-03', marketValue: 1020, costBasis: 1000 },
-      { date: '2026-03-04', marketValue: 1020, costBasis: 1000 },
-      { date: '2026-03-05', marketValue: 624, costBasis: 600 },
-      { date: '2026-03-06', marketValue: 624, costBasis: 600 },
+    expect(valuePortfolio({ entries, closes, convert: eurOnly, to: '2026-03-06' })).toEqual([
+      { date: '2026-03-02', marketValue: 1010 },
+      { date: '2026-03-03', marketValue: 1020 },
+      { date: '2026-03-04', marketValue: 1020 },
+      { date: '2026-03-05', marketValue: 624 },
+      { date: '2026-03-06', marketValue: 624 },
     ]);
   });
 
   it('converts closes in another currency and uses the trade price before the first close', () => {
     const entries = [trade('buy', '2026-03-02', 'aapl', 2, 40)];
     const closes = [{ securityId: 'aapl', date: '2026-03-03', close: 55, currency: 'usd' }];
-    const fx = { '2026-03-02': { usd: 1.25 } };
+    const convert = createDayConverter({ '2026-03-02': { usd: 1.25 } }, { eur: 1 }, '2026-03-04');
 
     // 2 * 40 on the trade day, then 2 * 55 / 1.25 = 88 with the rate of the day before
-    expect(valuePortfolio({ entries, closes, currency: 'eur', fx, to: '2026-03-03' })).toEqual([
-      { date: '2026-03-02', marketValue: 80, costBasis: 80 },
-      { date: '2026-03-03', marketValue: 88, costBasis: 80 },
+    expect(valuePortfolio({ entries, closes, convert, to: '2026-03-03' })).toEqual([
+      { date: '2026-03-02', marketValue: 80 },
+      { date: '2026-03-03', marketValue: 88 },
     ]);
   });
 
@@ -75,14 +81,14 @@ describe('valuePortfolio', () => {
     ];
     const closes = [{ securityId: 'vwce', date: '2026-03-03', close: 110, currency: 'eur' }];
 
-    expect(valuePortfolio({ entries, closes, currency: 'eur', to: '2026-03-03' })).toEqual([
-      { date: '2026-03-02', marketValue: 0, costBasis: 0 },
-      { date: '2026-03-03', marketValue: 660, costBasis: 1000 },
+    expect(valuePortfolio({ entries, closes, convert: eurOnly, to: '2026-03-03' })).toEqual([
+      { date: '2026-03-02', marketValue: 0 },
+      { date: '2026-03-03', marketValue: 660 },
     ]);
   });
 
   it('returns no rows without trades', () => {
-    expect(valuePortfolio({ entries: [], closes: [], currency: 'eur', to: '2026-03-03' })).toEqual(
+    expect(valuePortfolio({ entries: [], closes: [], convert: eurOnly, to: '2026-03-03' })).toEqual(
       [],
     );
   });

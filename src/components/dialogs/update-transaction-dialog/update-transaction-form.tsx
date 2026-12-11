@@ -19,7 +19,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { Selectbox } from '@/components/ui/selectbox';
 import { useHookFormActionWithToast } from '@/hooks/useActionWithToast';
-import { TRANSACTION_TYPE_OPTIONS } from '@/lib/types/transactions.types';
+import { TRADE_TYPES, TRANSACTION_TYPE_OPTIONS } from '@/lib/types/transactions.types';
 import { updateTransactionSchema } from '@/lib/validation/transactions';
 import { apiActions } from '@/server/api/actions';
 
@@ -55,11 +55,8 @@ export function UpdateTransactionForm({
     },
   );
 
-  // The holdings come from trade rows, which only a broker sync creates
   const typeOptions = TRANSACTION_TYPE_OPTIONS.filter(
-    (option) =>
-      !['buy', 'sell', 'split', 'security_transfer'].includes(option.value) ||
-      option.value === defaultValues.type,
+    (option) => !TRADE_TYPES.includes(option.value) || option.value === defaultValues.type,
   );
 
   return (

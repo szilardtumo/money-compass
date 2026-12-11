@@ -1,22 +1,12 @@
 'use client';
 
 import { format, parseISO } from 'date-fns';
-import { ChartCandlestickIcon } from 'lucide-react';
-import { Suspense, use, useId } from 'react';
+import { useId } from 'react';
 import { Area, CartesianGrid, ComposedChart, Line, Tooltip, XAxis, YAxis } from 'recharts';
 
-import { TransactionDayList } from '@/components/transactions/transaction-day-list';
-import { Badge } from '@/components/ui/badge';
 import { ChartContainer, ChartTooltipContent } from '@/components/ui/chart';
-import { Skeleton } from '@/components/ui/skeleton';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { Account } from '@/lib/types/accounts.types';
-import { Category } from '@/lib/types/categories.types';
-import { Transaction } from '@/lib/types/transactions.types';
 import { formatCurrency } from '@/lib/utils/formatters';
 import { HoldingDetail } from '@/server/api/investments/overview';
-
-import { DrawerSheet, TAB_CONTENT } from './drawer-sheet';
 
 const COLOR = 'var(--chart-1)';
 const MARKERS = [
@@ -26,103 +16,8 @@ const MARKERS = [
 
 type PricePoint = { date: string; Price: number | null; Buy: number | null; Sell: number | null };
 
-interface HoldingDrawerClientProps {
-  holding: HoldingDetail;
-  transactions: Promise<Transaction[]>;
-  accounts: Account[];
-  categories: Category[];
-  mainCurrency: string;
-}
-
-export function HoldingDrawerClient({
-  holding,
-  transactions,
-  accounts,
-  categories,
-  mainCurrency,
-}: HoldingDrawerClientProps) {
-  const lastPrice = holding.prices.at(-1)?.close;
-  const cost = holding.value - holding.unrealizedGain;
-  const details = [
-    {
-      label: 'Quantity',
-      value: holding.quantity.toLocaleString('en-US', { maximumFractionDigits: 4 }),
-    },
-    {
-      label: 'Average cost',
-      value:
-        holding.averageCost === null ? '–' : formatCurrency(holding.averageCost, holding.currency),
-    },
-    {
-      label: 'Last price',
-      value: lastPrice === undefined ? '–' : formatCurrency(lastPrice, holding.priceCurrency),
-    },
-    { label: 'Dividends received', value: formatCurrency(holding.dividends, mainCurrency) },
-  ];
-
-  return (
-    <DrawerSheet
-      icon={<ChartCandlestickIcon className="size-5" style={{ color: COLOR }} />}
-      color={COLOR}
-      title={holding.symbol}
-      description={
-        <span className="flex items-center gap-2">
-          <span className="truncate">{[holding.name, ...holding.accountNames].join(' · ')}</span>
-          {holding.isUnpriced && <Badge variant="outline">Last IBKR price</Badge>}
-        </span>
-      }
-      stats={[
-        { label: 'Market value', value: holding.value },
-        {
-          label: 'Unrealized gain',
-          value: holding.unrealizedGain,
-          change: cost ? holding.unrealizedGain / cost : undefined,
-        },
-        { label: 'Realized gain', value: holding.realizedGain },
-      ]}
-      mainCurrency={mainCurrency}
-    >
-      <Tabs defaultValue="overview" className="min-h-0 flex-1">
-        <TabsList className="mx-4">
-          <TabsTrigger value="overview">Overview</TabsTrigger>
-          <TabsTrigger value="transactions">
-            Transactions {holding.transactionIds.length}
-          </TabsTrigger>
-        </TabsList>
-        <TabsContent value="overview" className={TAB_CONTENT}>
-          <PriceChart holding={holding} />
-          <dl className="grid grid-cols-2 gap-4 py-4">
-            {details.map((detail) => (
-              <div key={detail.label}>
-                <dt className="text-xs text-muted-foreground">{detail.label}</dt>
-                <dd className="font-semibold">{detail.value}</dd>
-              </div>
-            ))}
-          </dl>
-        </TabsContent>
-        <TabsContent value="transactions" className={TAB_CONTENT}>
-          <Suspense fallback={<Skeleton className="h-40" />}>
-            <HoldingTransactions
-              transactions={transactions}
-              accounts={accounts}
-              categories={categories}
-            />
-          </Suspense>
-        </TabsContent>
-      </Tabs>
-    </DrawerSheet>
-  );
-}
-
-function HoldingTransactions({
-  transactions,
-  ...props
-}: Pick<HoldingDrawerClientProps, 'transactions' | 'accounts' | 'categories'>) {
-  return <TransactionDayList transactions={use(transactions)} {...props} />;
-}
-
 /** The daily closes with a dot at each buy and sell, at its price */
-function PriceChart({ holding }: { holding: HoldingDetail }) {
+export function PriceChart({ holding }: { holding: HoldingDetail }) {
   const gradientId = useId();
   const points = new Map<string, PricePoint>(
     holding.prices.map(({ date, close }) => [date, { date, Price: close, Buy: null, Sell: null }]),

@@ -25,7 +25,7 @@ import { Trip, TripSuggestion } from '@/lib/types/trips.types';
 import { schema } from '@/server/db';
 
 import { askTripPlace } from './place';
-import { analyticsSide, categoryColumns, joinCategory } from '../categories/joins';
+import { analyticsSide, categoryColumns, joinCategory, transactionDay } from '../categories/joins';
 import { getMainCurrencyWithConverter } from '../currencies/queries';
 import { isCardTransaction } from '../merchants/categorize';
 import { getTransactions } from '../transactions/queries';
@@ -69,7 +69,7 @@ export const getTrips = createApiQuery<void, Trip[]>(async () => {
               color: baseCategory.color,
             },
             currency: schema.subaccounts.currency,
-            day: sql<string>`to_char(${t.startedDate} at time zone 'UTC', 'YYYY-MM-DD')`.as('day'),
+            day: transactionDay.as('day'),
             amount: sum(t.amount).mapWith(Number),
             transactionCount: sql<number>`count(*)`.mapWith(Number),
           })
@@ -132,7 +132,7 @@ export const getTripSuggestions = createApiQuery<void, TripSuggestion[]>(async (
   'use cache: private';
   const { db } = await createApiContext();
   const currency = schema.subaccounts.currency;
-  const day = sql<string>`to_char(${t.startedDate} at time zone 'UTC', 'YYYY-MM-DD')`;
+  const day = transactionDay;
   const isPayment = and(eq(t.type, 'card_payment'), lt(t.amount, 0));
 
   const [days, { convert }] = await Promise.all([

@@ -96,3 +96,13 @@ export function formatDateTime(date: string | Date, pattern = 'dd-MM-yyyy HH:mm'
 export function capitalize(value: string) {
   return value.charAt(0).toUpperCase() + value.slice(1);
 }
+
+/** The text color of a gain or a loss */
+export function getChangeColor(value: number) {
+  return value > 0 ? 'text-success' : value < 0 ? 'text-destructive' : undefined;
+}
+
+/** The change against its base, like 0.1 for 10%, or undefined without a base */
+export function getChangeRatio(change: number, base: number) {
+  return base ? change / Math.abs(base) : undefined;
+}

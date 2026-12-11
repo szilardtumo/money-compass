@@ -16,7 +16,6 @@ export const portfolioValuations = pgTable(
     userId: uuid().notNull().default(authUidDefault),
     date: date({ mode: 'string' }).notNull(),
     marketValue: numericCasted().notNull(),
-    costBasis: numericCasted().notNull(),
   },
   (table) => [
     primaryKey({ columns: [table.subaccountId, table.date] }),

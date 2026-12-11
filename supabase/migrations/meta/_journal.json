@@ -134,6 +134,13 @@
       "when": 1796796774236,
       "tag": "20261209061254_securities_by_listing",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797022295025,
+      "tag": "20261211205135_drop_valuation_cost_basis",
+      "breakpoints": true
     }
   ]
 }

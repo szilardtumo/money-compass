@@ -8,7 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { AreaChart } from '@/components/ui/chart';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useBreakpoint } from '@/hooks/useBreakpoint';
-import { formatCurrency, formatPercent } from '@/lib/utils/formatters';
+import { formatCurrency, formatPercent, getChangeRatio } from '@/lib/utils/formatters';
 import { PortfolioHistoryPoint } from '@/server/api/investments/overview';
 
 const RANGES = ['1M', '3M', 'YTD', '1Y', 'All'] as const;
@@ -41,9 +41,11 @@ export function PortfolioHistoryCardClient({
     .filter((point) => !from || point.date >= from)
     .map((point) => {
       const gain = point.value - point.netInvested;
-      const percent = point.netInvested
-        ? ` (${formatPercent(gain / point.netInvested, { maximumFractionDigits: 1, signDisplay: 'exceptZero' })})`
-        : '';
+      const ratio = getChangeRatio(gain, point.netInvested);
+      const percent =
+        ratio === undefined
+          ? ''
+          : ` (${formatPercent(ratio, { maximumFractionDigits: 1, signDisplay: 'exceptZero' })})`;
       return {
         Date: format(parseISO(point.date), 'd MMM yyyy'),
         Value: point.value,

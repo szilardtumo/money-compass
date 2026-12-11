@@ -11,7 +11,7 @@ import {
 } from '@/components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { formatCurrency, formatPercent } from '@/lib/utils/formatters';
+import { formatCurrency, formatPercent, getChangeColor } from '@/lib/utils/formatters';
 import { getYearlyGains } from '@/server/api/investments/overview';
 import { apiQueries } from '@/server/api/queries';
 
@@ -73,13 +73,7 @@ export async function YearlyGainsCard() {
                         {format(row.added, { signDisplay: 'exceptZero' })}
                       </TableCell>
                       <TableCell className="text-right">{format(row.endValue)}</TableCell>
-                      <TableCell
-                        className={cn(
-                          'text-right',
-                          row.gain > 0 && 'text-success',
-                          row.gain < 0 && 'text-destructive',
-                        )}
-                      >
+                      <TableCell className={cn('text-right', getChangeColor(row.gain))}>
                         {format(row.gain, { signDisplay: 'exceptZero' })}
                       </TableCell>
                       <TableCell className="text-right">
@@ -110,7 +104,7 @@ function ReturnValue({ value }: { value: number | null }) {
   }
 
   return (
-    <span className={cn(value > 0 && 'text-success', value < 0 && 'text-destructive')}>
+    <span className={getChangeColor(value)}>
       {formatPercent(value, { maximumFractionDigits: 1, signDisplay: 'exceptZero' })}
     </span>
   );

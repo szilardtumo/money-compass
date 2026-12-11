@@ -19,7 +19,7 @@ import { Category, CategoryMerchant, CategoryWithStats } from '@/lib/types/categ
 import { getChartMonths, getPeriodRange, parsePeriod } from '@/lib/utils/periods';
 import { schema } from '@/server/db';
 
-import { categoryColumns, joinCategory } from './joins';
+import { categoryColumns, joinCategory, transactionDay } from './joins';
 import { getTotals } from '../analytics/queries';
 import { getMainCurrencyWithConverter } from '../currencies/queries';
 
@@ -125,11 +125,7 @@ export const getCategoryMerchants = createApiQuery<
             name: sql<string>`${m.name}`,
             currency: schema.subaccounts.currency,
             // Only the period's transactions need their day's rate
-            day: sql<
-              string | null
-            >`case when ${inPeriod} then to_char(${t.startedDate} at time zone 'UTC', 'YYYY-MM-DD') end`.as(
-              'day',
-            ),
+            day: sql<string | null>`case when ${inPeriod} then ${transactionDay} end`.as('day'),
             transactionCount: sql<number>`count(*) filter (where ${inPeriod})`.mapWith(Number),
             amount: sql<number>`coalesce(sum(${t.amount}) filter (where ${inPeriod}), 0)`.mapWith(
               Number,

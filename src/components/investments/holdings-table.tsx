@@ -8,7 +8,7 @@ import { useNavigate } from '@/components/navigation-progress';
 import { Badge } from '@/components/ui/badge';
 import { DataTable, useDataTable, type DataTableFeatures } from '@/components/ui/data-table';
 import { TrendLine } from '@/components/ui/trend-line';
-import { formatCurrency, formatPercent } from '@/lib/utils/formatters';
+import { formatCurrency, formatPercent, getChangeColor } from '@/lib/utils/formatters';
 import { Holding } from '@/server/api/investments/overview';
 
 const columnHelper = createColumnHelper<DataTableFeatures, Holding>();
@@ -86,15 +86,7 @@ export function HoldingsTable({ holdings, mainCurrency }: HoldingsTableProps) {
         header: 'Gain this year',
         meta: { align: 'right' },
         cell: ({ row: { original: holding } }) => (
-          <div
-            className={
-              holding.yearGain > 0
-                ? 'text-success'
-                : holding.yearGain < 0
-                  ? 'text-destructive'
-                  : undefined
-            }
-          >
+          <div className={getChangeColor(holding.yearGain)}>
             <div className="whitespace-nowrap">
               {format(holding.yearGain, { signDisplay: 'exceptZero' })}
             </div>

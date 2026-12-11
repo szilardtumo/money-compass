@@ -3,6 +3,7 @@ import { TriangleAlertIcon } from 'lucide-react';
 import { connection } from 'next/server';
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { uniqueBy } from '@/lib/utils/unique-by';
 import { isPriceStale } from '@/server/api/investments/overview';
 import { apiQueries } from '@/server/api/queries';
 
@@ -36,9 +37,9 @@ export async function StaleBalancesAlert() {
     }),
   );
   // A security held in two subaccounts is listed once
-  const stalePrices = [
-    ...new Map(holdings.map((holding) => [holding.securityId, holding])).values(),
-  ].filter((holding) => isPriceStale(holding.lastPriceDate, now));
+  const stalePrices = uniqueBy(holdings, (holding) => holding.securityId).filter((holding) =>
+    isPriceStale(holding.lastPriceDate, now),
+  );
   if (!stale.length && !stalePrices.length) {
     return null;
   }
@@ -59,7 +60,7 @@ export async function StaleBalancesAlert() {
               {holding.name} ({holding.symbol}),{' '}
               {holding.lastPriceDate
                 ? `last priced ${differenceInDays(now, holding.lastPriceDate)} days ago`
-                : 'no price in the last 30 days'}
+                : 'no recent price'}
             </li>
           ))}
         </ul>

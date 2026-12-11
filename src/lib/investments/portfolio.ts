@@ -1,14 +1,5 @@
-import { InvestmentEntry, Portfolio, Position } from '@/lib/types/investments.types';
+import { InvestmentEntry, Position } from '@/lib/types/investments.types';
 import { groupBy } from '@/lib/utils/group-by';
-
-const TOTAL_BY_TYPE = {
-  deposit: 'netContributions',
-  withdrawal: 'netContributions',
-  dividend: 'dividends',
-  interest: 'interest',
-  withholding_tax: 'taxes',
-  broker_fee: 'fees',
-} satisfies Record<string, Exclude<keyof Portfolio, 'positions'>>;
 
 /**
  * Removes shares at their average cost and returns the cost removed. Shares beyond those held, like
@@ -23,20 +14,9 @@ function removeShares(position: Position, quantity: number) {
   return cost;
 }
 
-/**
- * Folds broker transactions into positions and totals. Totals add up amounts as they are, so pass
- * the entries of one currency.
- */
-export function reducePortfolio(entries: InvestmentEntry[]): Portfolio {
+/** Folds broker trades into positions. Cash entries don't change them. */
+export function reducePortfolio(entries: InvestmentEntry[]): Position[] {
   const positions = new Map<string, Position>();
-  const portfolio: Portfolio = {
-    positions: [],
-    netContributions: 0,
-    dividends: 0,
-    interest: 0,
-    taxes: 0,
-    fees: 0,
-  };
 
   const getPosition = (subaccountId: string, securityId: string) => {
     const key = `${subaccountId}:${securityId}`;
@@ -64,7 +44,6 @@ export function reducePortfolio(entries: InvestmentEntry[]): Portfolio {
 
   for (const entry of sorted) {
     if (!('trade' in entry)) {
-      portfolio[TOTAL_BY_TYPE[entry.type]] += entry.amount;
       continue;
     }
 
@@ -119,6 +98,5 @@ export function reducePortfolio(entries: InvestmentEntry[]): Portfolio {
     }
   }
 
-  portfolio.positions = [...positions.values()];
-  return portfolio;
+  return [...positions.values()];
 }

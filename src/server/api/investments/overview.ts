@@ -7,6 +7,7 @@ import { toMainCurrency } from '@/lib/utils/currencies';
 import { formatUtcDay } from '@/lib/utils/formatters';
 import { groupBy } from '@/lib/utils/group-by';
 import { getLastDay } from '@/lib/utils/periods';
+import { sumBy } from '@/lib/utils/sum-by';
 
 import { nextDay } from './valuation';
 
@@ -72,8 +73,6 @@ export interface PortfolioSummary {
   cash: number;
   /** Deposits minus withdrawals, each at the exchange rate of its day */
   netInvested: number;
-  /** Of the last 12 months, after withholding tax */
-  dividends: number;
   /** Of the holdings since the previous close */
   dayChange: number;
   /** The holdings and the cash, each with what it is grouped by */
@@ -100,40 +99,25 @@ export function summarizePortfolio({
   netInvested,
   mainCurrency,
   mapper,
-  now,
 }: {
   subaccounts: BrokerSubaccount[];
   holdings: Holding[];
   netInvested: number;
   mainCurrency: string;
   mapper: CurrencyMapper;
-  now: Date;
 }): PortfolioSummary {
-  const yearAgo = subYears(now, 1);
-  const sum = (values: number[]) => values.reduce((total, value) => total + value, 0);
   const inMain = (subaccount: BrokerSubaccount, amount: number) =>
     toMainCurrency({ amount, currency: subaccount.currency }, mapper);
-  const sumEntries = (predicate: (entry: InvestmentEntry) => boolean) =>
-    sum(
-      subaccounts.map((subaccount) =>
-        inMain(subaccount, sum(subaccount.entries.filter(predicate).map((entry) => entry.amount))),
-      ),
-    );
 
   return {
     mainCurrency,
-    totalValue: sum(
-      subaccounts.map((subaccount) => inMain(subaccount, subaccount.cash + subaccount.marketValue)),
+    totalValue: sumBy(subaccounts, (subaccount) =>
+      inMain(subaccount, subaccount.cash + subaccount.marketValue),
     ),
-    holdingsValue: sum(holdings.map((holding) => holding.value)),
-    cash: sum(subaccounts.map((subaccount) => inMain(subaccount, subaccount.cash))),
+    holdingsValue: sumBy(holdings, (holding) => holding.value),
+    cash: sumBy(subaccounts, (subaccount) => inMain(subaccount, subaccount.cash)),
     netInvested,
-    dividends: sumEntries(
-      (entry) =>
-        (entry.type === 'dividend' || entry.type === 'withholding_tax') &&
-        entry.startedDate >= yearAgo,
-    ),
-    dayChange: sum(holdings.map((holding) => holding.dayChange)),
+    dayChange: sumBy(holdings, (holding) => holding.dayChange),
     allocation: [
       ...holdings.map((holding) => ({
         account: holding.accountName,
@@ -159,8 +143,6 @@ export function summarizePortfolio({
  *
  * @param days The sum of each subaccount's transactions per day, and of its deposits and
  * withdrawals
- * @param fx The rates from the main currency by date. A day without them, like a weekend, keeps
- * the last ones, and a day before them has today's.
  */
 export function toPortfolioHistory({
   subaccounts,
@@ -343,7 +325,7 @@ export function groupDividends({
   securities: SecurityName[];
   now: Date;
 }): DividendSummary {
-  const sum = (items: DividendPayment[]) => items.reduce((total, item) => total + item.amount, 0);
+  const sum = (items: DividendPayment[]) => sumBy(items, (item) => item.amount);
   const byMonth = groupBy(payments, (payment) => payment.date.toISOString().slice(0, 7));
   const lastYear = payments.filter((payment) => payment.date >= subYears(now, 1));
   const bySecurity = groupBy(

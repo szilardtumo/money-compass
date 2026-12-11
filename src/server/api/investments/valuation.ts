@@ -1,11 +1,15 @@
 import { min } from 'date-fns';
-import { and, asc, eq, gt, inArray, lt, ne, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, gte, inArray, lt, ne, or, sql } from 'drizzle-orm';
 
 import { reducePortfolio } from '@/lib/investments/portfolio';
-import { fetchFxSeries } from '@/lib/market-data';
+import { DayConverter } from '@/lib/types/currencies.types';
 import { InvestmentEntry, InvestmentTrade, Position } from '@/lib/types/investments.types';
+import { createDayConverter } from '@/lib/utils/currencies';
+import { formatUtcDay } from '@/lib/utils/formatters';
 import { groupBy } from '@/lib/utils/group-by';
 import { DbTx, getAdminDb, schema } from '@/server/db';
+
+import { fetchCachedFxSeries, getCurrencyMapper } from '../currencies/queries';
 
 const ENTRY_KINDS = {
   buy: 'trade',
@@ -24,13 +28,12 @@ type TradeEntry = Extract<InvestmentEntry, { trade: InvestmentTrade }>;
 type CashEntry = Exclude<InvestmentEntry, TradeEntry>;
 
 /** A subaccount's holdings at a day's close, in its currency */
-export interface DailyValuation {
+interface DailyValuation {
   date: string;
   marketValue: number;
-  costBasis: number;
 }
 
-export interface PriceClose {
+interface PriceClose {
   securityId: string;
   date: string;
   close: number;
@@ -43,11 +46,8 @@ export interface MonthlyBalances {
   balances: Record<string, number>;
 }
 
-const toIsoDate = (date: Date) => date.toISOString().slice(0, 10);
-export const nextDay = (date: string) => toIsoDate(new Date(Date.parse(date) + 86_400_000));
+export const nextDay = (date: string) => formatUtcDay(new Date(Date.parse(date) + 86_400_000));
 const round = (value: number) => Number(value.toFixed(2));
-const sumOf = (positions: Position[], value: (position: Position) => number) =>
-  positions.reduce((total, position) => total + value(position), 0);
 
 /**
  * Returns the subaccount's broker transactions. Other types, like exchanges and corrections, and
@@ -60,6 +60,7 @@ export async function getInvestmentEntries(
   const t = schema.transactions;
   const rows = await tx
     .select({
+      transactionId: t.id,
       type: t.type,
       amount: t.amount,
       startedDate: t.startedDate,
@@ -95,21 +96,17 @@ export async function getInvestmentEntries(
 /**
  * Values the holdings at each day's close from the first trade to `to`, in the subaccount's
  * currency. A day without a close, like a holiday, keeps the last price. A security without a close
- * yet keeps the price of its last buy or sell.
- *
- * @param fx The rates from the subaccount's currency by date, for closes in other currencies
+ * yet keeps the price of its last buy or sell. `convert` takes closes to the subaccount's currency.
  */
 export function valuePortfolio({
   entries,
   closes,
-  currency,
-  fx = {},
+  convert,
   to,
 }: {
   entries: InvestmentEntry[];
   closes: PriceClose[];
-  currency: string;
-  fx?: Record<string, Record<string, number>>;
+  convert: DayConverter;
   to: string;
 }): DailyValuation[] {
   const trades = entries
@@ -123,42 +120,35 @@ export function valuePortfolio({
 
   const closesByDate = groupBy(closes, (item) => item.date);
   const prices = new Map<string, number>();
-  const rates: Record<string, number> = { [currency]: 1 };
   let positions: Position[] = [];
   let traded = 0;
   const valuations: DailyValuation[] = [];
 
-  for (let date = toIsoDate(trades[0].startedDate); date <= to; date = nextDay(date)) {
-    Object.assign(rates, fx[date]);
-
+  for (let date = formatUtcDay(trades[0].startedDate); date <= to; date = nextDay(date)) {
     const start = traded;
-    while (traded < trades.length && toIsoDate(trades[traded].startedDate) <= date) {
+    while (traded < trades.length && formatUtcDay(trades[traded].startedDate) <= date) {
       const { type, trade } = trades[traded++];
       if (type === 'buy' || type === 'sell') {
         prices.set(trade.securityId, trade.price);
       }
     }
     if (traded > start) {
-      positions = reducePortfolio(trades.slice(0, traded)).positions;
+      positions = reducePortfolio(trades.slice(0, traded));
     }
 
     for (const item of closesByDate[date] ?? []) {
-      const rate = rates[item.currency];
-      if (rate) {
-        prices.set(item.securityId, item.close / rate);
-      }
+      prices.set(item.securityId, convert({ amount: item.close, currency: item.currency }, date));
     }
 
     valuations.push({
       date,
       marketValue: round(
-        sumOf(
-          positions,
+        positions.reduce(
           // A negative quantity means missing history, not shares owed
-          (item) => Math.max(item.quantity, 0) * (prices.get(item.securityId) ?? 0),
+          (total, item) => total + Math.max(item.quantity, 0) * (prices.get(item.securityId) ?? 0),
+          0,
         ),
       ),
-      costBasis: round(sumOf(positions, (item) => item.costBasis)),
     });
   }
 
@@ -190,6 +180,25 @@ export function addMarketValue(
   });
 }
 
+/** The closes of the securities since `from`, oldest first */
+export function selectCloses(tx: Pick<DbTx, 'select'>, securityIds: string[], from?: string) {
+  const p = schema.securityPrices;
+  const s = schema.securities;
+  return tx
+    .select({ securityId: p.securityId, date: p.date, close: p.close, currency: p.currency })
+    .from(p)
+    .innerJoin(s, eq(s.id, p.securityId))
+    .where(
+      and(
+        inArray(p.securityId, securityIds),
+        from ? gte(p.date, from) : undefined,
+        // Unpriced securities are valued at the broker's prices only
+        or(eq(s.priceStatus, 'priced'), ne(p.source, 'yahoo')),
+      ),
+    )
+    .orderBy(asc(p.date));
+}
+
 /**
  * Rebuilds the subaccount's daily valuations from its first trade to today. Runs without a user
  * session, through the admin client. Running it again gives the same rows.
@@ -210,40 +219,28 @@ export async function revalueSubaccount(subaccountId: string) {
       ...new Set(entries.flatMap((entry) => ('trade' in entry ? entry.trade.securityId : []))),
     ];
 
-    const p = schema.securityPrices;
-    const closes = securityIds.length
-      ? await tx
-          .select({ securityId: p.securityId, date: p.date, close: p.close, currency: p.currency })
-          .from(p)
-          .innerJoin(schema.securities, eq(schema.securities.id, p.securityId))
-          .where(
-            and(
-              inArray(p.securityId, securityIds),
-              // Unpriced securities are valued at the broker's prices only
-              or(eq(schema.securities.priceStatus, 'priced'), ne(p.source, 'yahoo')),
-            ),
-          )
-          .orderBy(asc(p.date))
-      : [];
+    const closes = await selectCloses(tx, securityIds);
     const foreignCurrencies = [
       ...new Set(
         closes.map((item) => item.currency).filter((item) => item !== subaccount.currency),
       ),
     ];
-    const fx = foreignCurrencies.length
-      ? await fetchFxSeries(
-          subaccount.currency,
-          foreignCurrencies,
-          min(entries.map((entry) => entry.startedDate)),
-        )
-      : undefined;
+    const [rates, mapper] = await Promise.all([
+      foreignCurrencies.length
+        ? fetchCachedFxSeries(
+            subaccount.currency,
+            foreignCurrencies,
+            formatUtcDay(min(entries.map((entry) => entry.startedDate))),
+          )
+        : {},
+      getCurrencyMapper(subaccount.currency),
+    ]);
 
     const valuations = valuePortfolio({
       entries,
       closes,
-      currency: subaccount.currency,
-      fx,
-      to: toIsoDate(new Date()),
+      convert: createDayConverter(rates, mapper),
+      to: formatUtcDay(new Date()),
     });
 
     const v = schema.portfolioValuations;
@@ -263,10 +260,7 @@ export async function revalueSubaccount(subaccountId: string) {
         .values(valuations.map((item) => ({ ...item, subaccountId, userId: subaccount.userId })))
         .onConflictDoUpdate({
           target: [v.subaccountId, v.date],
-          set: {
-            marketValue: sql`excluded.market_value`,
-            costBasis: sql`excluded.cost_basis`,
-          },
+          set: { marketValue: sql`excluded.market_value` },
         });
     }
   });

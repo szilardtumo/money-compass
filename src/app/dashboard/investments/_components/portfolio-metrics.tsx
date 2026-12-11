@@ -1,10 +1,8 @@
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Metric } from '@/components/ui/metric';
 import { PriceChangeBadge } from '@/components/ui/price-change-badge';
-import { formatCurrency } from '@/lib/utils/formatters';
+import { formatCurrency, getChangeRatio } from '@/lib/utils/formatters';
 import { PortfolioSummary } from '@/server/api/investments/overview';
-
-const getChange = (change: number, base: number) => (base ? change / Math.abs(base) : 0);
 
 export function PortfolioMetrics({ summary }: { summary: PortfolioSummary }) {
   const format = (value: number, signed = false) =>
@@ -24,24 +22,19 @@ export function PortfolioMetrics({ summary }: { summary: PortfolioSummary }) {
     {
       label: 'Total gain',
       value: format(totalGain, true),
-      change: getChange(totalGain, summary.netInvested),
+      change: getChangeRatio(totalGain, summary.netInvested),
       caption: 'Total value minus net invested',
-    },
-    {
-      label: 'Dividends',
-      value: format(summary.dividends),
-      caption: 'Last 12 months, after withholding tax',
     },
     {
       label: 'Since previous close',
       value: format(summary.dayChange, true),
-      change: getChange(summary.dayChange, summary.holdingsValue - summary.dayChange),
+      change: getChangeRatio(summary.dayChange, summary.holdingsValue - summary.dayChange),
       caption: 'Of the holdings',
     },
   ];
 
   return (
-    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
       {metrics.map((metric) => (
         <Card key={metric.label}>
           <CardHeader>

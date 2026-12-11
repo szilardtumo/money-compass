@@ -4,7 +4,7 @@ import { AccountActionsDropdown } from '@/components/cards/accounts-card/account
 import { TransactionDayList } from '@/components/transactions/transaction-day-list';
 import { AccountIcon } from '@/components/ui/account-avatar';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { capitalize, formatCurrency, formatUtcDay } from '@/lib/utils/formatters';
+import { capitalize, formatCurrency, formatUtcDay, getChangeRatio } from '@/lib/utils/formatters';
 import {
   formatPeriodLabel,
   formatPeriodParam,
@@ -109,9 +109,10 @@ export async function AccountDrawer({ accountId, period }: { accountId: string; 
               {
                 label: 'Total gain',
                 value: portfolio.value - portfolio.netInvested,
-                change: portfolio.netInvested
-                  ? (portfolio.value - portfolio.netInvested) / portfolio.netInvested
-                  : undefined,
+                change: getChangeRatio(
+                  portfolio.value - portfolio.netInvested,
+                  portfolio.netInvested,
+                ),
               },
             ]
           : []),

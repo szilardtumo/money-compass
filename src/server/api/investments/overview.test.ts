@@ -17,13 +17,21 @@ import {
 } from './overview';
 
 vi.mock('@/server/db', () => ({}));
+vi.mock('../currencies/queries', () => ({}));
 
 const cash = (
   subaccountId: string,
   type: 'deposit' | 'withdrawal' | 'dividend' | 'withholding_tax',
   date: string,
   amount: number,
-): InvestmentEntry => ({ type, amount, subaccountId, startedDate: new Date(date), sequence: 1 });
+): InvestmentEntry => ({
+  transactionId: `${type}-${date}`,
+  type,
+  amount,
+  subaccountId,
+  startedDate: new Date(date),
+  sequence: 1,
+});
 
 const holding = (
   subaccountId: string,
@@ -65,15 +73,7 @@ describe('summarizePortfolio', () => {
         currency: 'eur',
         cash: 200,
         marketValue: 1100,
-        entries: [
-          cash('eur', 'deposit', '2026-01-10', 1000),
-          cash('eur', 'deposit', '2026-02-10', 500),
-          cash('eur', 'withdrawal', '2026-03-10', -200),
-          cash('eur', 'dividend', '2026-06-01', 30),
-          cash('eur', 'withholding_tax', '2026-06-01', -4.5),
-          // More than a year before now
-          cash('eur', 'dividend', '2025-01-01', 50),
-        ],
+        entries: [],
       },
       {
         id: 'usd',
@@ -82,11 +82,7 @@ describe('summarizePortfolio', () => {
         currency: 'usd',
         cash: 100,
         marketValue: 2000,
-        entries: [
-          cash('usd', 'deposit', '2025-06-01', 1500),
-          cash('usd', 'dividend', '2026-09-01', 20),
-          cash('usd', 'withholding_tax', '2026-09-01', -3),
-        ],
+        entries: [],
       },
     ];
     // The USD holding is worth 2000 dollars, 1000 euros
@@ -101,18 +97,15 @@ describe('summarizePortfolio', () => {
       netInvested: 2050,
       mainCurrency: 'eur',
       mapper: { eur: 1, usd: 0.5 },
-      now: new Date('2026-11-15'),
     });
 
     // Value: 200 + 1100 + (100 + 2000) * 0.5.
-    // Dividends: 30 - 4.5 + (20 - 3) * 0.5, without the one from 2025-01-01.
     expect(summary).toEqual({
       mainCurrency: 'eur',
       totalValue: 2350,
       holdingsValue: 2100,
       cash: 250,
       netInvested: 2050,
-      dividends: 34,
       dayChange: 6,
       allocation: [
         { account: 'IBKR', holding: 'SYM', currency: 'eur', kind: 'etf', value: 1100 },
@@ -281,6 +274,7 @@ describe('sumMarketGains', () => {
       subaccountId: 'usd',
       startedDate: new Date(date),
       sequence: 1,
+      transactionId: `${type}-${date}`,
       trade: { securityId: 'aapl', quantity: type === 'buy' ? 10 : -5, price: 100 },
     });
     const valuation = (date: string, marketValue: number) => ({

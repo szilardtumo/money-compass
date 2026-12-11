@@ -6,6 +6,7 @@ export interface InvestmentTrade {
 }
 
 interface InvestmentEntryBase {
+  transactionId: string;
   subaccountId: string;
   startedDate: Date;
   sequence: number;
@@ -34,15 +35,4 @@ export interface Position {
   /** In the subaccount's currency, by the average cost method */
   costBasis: number;
   realizedGain: number;
-}
-
-/** Totals are sums of signed amounts, so taxes and fees are negative */
-export interface Portfolio {
-  positions: Position[];
-  /** Deposits minus withdrawals */
-  netContributions: number;
-  dividends: number;
-  interest: number;
-  taxes: number;
-  fees: number;
 }

@@ -25,6 +25,9 @@ export const TRANSACTION_TYPE_OPTIONS = [
   { label: 'Other', value: 'other' },
 ];
 
+/** They make the holdings through their trade rows, which only a broker sync creates */
+export const TRADE_TYPES = ['buy', 'sell', 'split', 'security_transfer'];
+
 export interface Transaction {
   id: string;
   accountId: string;

@@ -19,7 +19,7 @@ import {
 } from '@/lib/utils/periods';
 import { schema } from '@/server/db';
 
-import { analyticsSide, categoryColumns, joinCategory } from '../categories/joins';
+import { analyticsSide, categoryColumns, joinCategory, transactionDay } from '../categories/joins';
 import { getMainCurrencyWithConverter } from '../currencies/queries';
 
 const t = schema.transactions;
@@ -46,17 +46,14 @@ export const getTotals = createApiQuery<
   const { db } = await createApiContext();
   // The merchant's own category, while the side follows each transaction's category
   const merchantCategory = alias(schema.categories, 'merchant_category');
-  const format = { day: 'YYYY-MM-DD', month: 'YYYY-MM', year: 'YYYY' }[input.bucket];
+  const bucketLength = { day: 10, month: 7, year: 4 }[input.bucket];
 
   const [rows, { mainCurrency, convert }] = await Promise.all([
     db.rls((tx) =>
       joinCategory(
         tx
           .select({
-            bucket: sql<string>`to_char(${t.startedDate} at time zone 'UTC', ${format})`.as(
-              'bucket',
-            ),
-            day: sql<string>`to_char(${t.startedDate} at time zone 'UTC', 'YYYY-MM-DD')`.as('day'),
+            day: transactionDay.as('day'),
             side: analyticsSide.as('side'),
             category: categoryColumns,
             merchant: { id: schema.merchants.id, name: schema.merchants.name },
@@ -90,7 +87,6 @@ export const getTotals = createApiQuery<
           ),
         )
         .groupBy(
-          sql`bucket`,
           sql`day`,
           sql`side`,
           schema.categories.id,
@@ -105,9 +101,11 @@ export const getTotals = createApiQuery<
   // A row per day and currency, merged once converted
   const totals = new Map<string, TransactionTotal>();
   for (const { currency, day, merchantCategory, ...row } of rows) {
-    const key = [row.bucket, row.side, row.category?.id, row.merchant?.id].join('|');
+    const bucket = day.slice(0, bucketLength);
+    const key = [bucket, row.side, row.category?.id, row.merchant?.id].join('|');
     const total = totals.get(key) ?? {
       ...row,
+      bucket,
       merchant: row.merchant && { ...row.merchant, category: merchantCategory },
       amount: 0,
       transactionCount: 0,

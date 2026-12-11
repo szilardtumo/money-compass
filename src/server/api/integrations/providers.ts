@@ -13,7 +13,6 @@ export type LinkedIntegrationAccount = IntegrationAccount & {
 };
 
 export interface ProviderEntry {
-  label: string;
   dailySyncLimit: number;
   /** How many days before the access expires the integration shows as expiring */
   expiryWarningDays: number;

@@ -10,7 +10,7 @@ import {
 } from '@/components/cards/net-worth-history-card/use-history-range';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { BarChart, ChartTooltipContent } from '@/components/ui/chart';
-import { formatCurrency, formatPercent } from '@/lib/utils/formatters';
+import { formatCurrency, formatPercent, getChangeColor } from '@/lib/utils/formatters';
 import { formatPeriodLabel, parsePeriod } from '@/lib/utils/periods';
 
 interface NetWorthChangesCardClientProps {
@@ -41,9 +41,6 @@ type Totals = Record<
   'saved' | 'income' | 'marketGains' | 'invested' | 'other' | 'exchangeRates',
   number
 >;
-
-const getColor = (value: number) =>
-  value > 0 ? 'text-success' : value < 0 ? 'text-destructive' : undefined;
 
 export function NetWorthChangesCardClient({
   months: allMonths,
@@ -123,7 +120,7 @@ export function NetWorthChangesCardClient({
           ].map(([label, value, note]) => (
             <div key={label}>
               <dt className="text-xs text-muted-foreground">{label}</dt>
-              <dd className={cn('text-lg font-semibold', getColor(value))}>
+              <dd className={cn('text-lg font-semibold', getChangeColor(value))}>
                 {formatChange(value)}
               </dd>
               {note && <dd className="text-xs text-muted-foreground">{note}</dd>}

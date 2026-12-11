@@ -7,8 +7,10 @@ import { createHash } from 'node:crypto';
 import { decryptSecret } from '@/lib/crypto';
 import { fetchFlexStatement, FlexSecurity, FlexStatement, IbkrFlexError } from '@/lib/ibkr-flex';
 import { reducePortfolio } from '@/lib/investments/portfolio';
+import { formatUtcDay } from '@/lib/utils/formatters';
 import { getAdminDb, schema } from '@/server/db';
 
+import { getInvestmentEntries } from '../../investments/valuation';
 import type { ProviderEntry } from '../providers';
 import { insertBalanceCorrection, linkTransactions } from '../sync';
 
@@ -22,7 +24,6 @@ const WINDOW_DAYS = 365;
 // A window takes at least 12 seconds, because IBKR allows 10 requests a minute
 const MAX_WINDOWS_PER_SYNC = 4;
 
-const toIsoDate = (date: Date) => date.toISOString().slice(0, 10);
 const addDays = (date: Date, days: number) => new Date(date.getTime() + days * 86_400_000);
 
 /** One integration account per IBKR account and currency */
@@ -74,7 +75,6 @@ function findPositionMismatches(
 }
 
 export const ibkrFlexProvider = {
-  label: 'Interactive Brokers',
   // A first sync takes up to 4 statements, and IBKR allows 10 requests a minute
   dailySyncLimit: 3,
   // A new token takes a few steps in IBKR's Client Portal
@@ -105,12 +105,12 @@ export const ibkrFlexProvider = {
       return statement;
     };
 
-    const today = new Date(toIsoDate(new Date()));
+    const today = new Date(formatUtcDay(new Date()));
     const statements: FlexStatement[] = [];
     let syncedFrom = account.syncedFrom ? new Date(account.syncedFrom) : null;
     let failedWindowWarning: string | null = null;
     if (syncedFrom) {
-      const lastSyncedDay = new Date(toIsoDate(account.lastSyncedAt ?? today));
+      const lastSyncedDay = new Date(formatUtcDay(account.lastSyncedAt ?? today));
       statements.push(
         await fetchStatement(
           max([addDays(today, 1 - WINDOW_DAYS), addDays(lastSyncedDay, -7)]),
@@ -131,7 +131,7 @@ export const ibkrFlexProvider = {
         if (!statements.length || !(error instanceof IbkrFlexError) || error.revoked) {
           throw error;
         }
-        failedWindowWarning = `Couldn't download the IBKR history from ${toIsoDate(from)} to ${toIsoDate(to)}. The next sync tries again. ${error.message}`;
+        failedWindowWarning = `Couldn't download the IBKR history from ${formatUtcDay(from)} to ${formatUtcDay(to)}. The next sync tries again. ${error.message}`;
         break;
       }
       syncedFrom = from;
@@ -282,19 +282,17 @@ export const ibkrFlexProvider = {
 
       const refs = ownEntries.map((entry) => entry.externalRef);
       const known = new Set(
-        refs.length
-          ? (
-              await tx
-                .select({ externalRef: schema.transactions.externalRef })
-                .from(schema.transactions)
-                .where(
-                  and(
-                    eq(schema.transactions.subaccountId, subaccountId),
-                    inArray(schema.transactions.externalRef, refs),
-                  ),
-                )
-            ).map((row) => row.externalRef)
-          : [],
+        (
+          await tx
+            .select({ externalRef: schema.transactions.externalRef })
+            .from(schema.transactions)
+            .where(
+              and(
+                eq(schema.transactions.subaccountId, subaccountId),
+                inArray(schema.transactions.externalRef, refs),
+              ),
+            )
+        ).map((row) => row.externalRef),
       );
       const imported = ownEntries.filter((entry) => !known.has(entry.externalRef));
 
@@ -350,43 +348,24 @@ export const ibkrFlexProvider = {
 
       await tx
         .update(schema.integrationAccounts)
-        .set({ syncedFrom: toIsoDate(syncedFrom!) })
+        .set({ syncedFrom: formatUtcDay(syncedFrom!) })
         .where(eq(schema.integrationAccounts.id, account.id));
       await linkTransactions(tx, userId);
 
       if (isComplete) {
-        const rows = await tx
-          .select({
-            type: schema.transactions.type,
-            amount: schema.transactions.amount,
-            startedDate: schema.transactions.startedDate,
-            sequence: schema.transactions.sequence,
-            securityId: schema.investmentTrades.securityId,
-            quantity: schema.investmentTrades.quantity,
-            price: schema.investmentTrades.price,
-            symbol: schema.securities.symbol,
-          })
-          .from(schema.transactions)
-          .innerJoin(
-            schema.investmentTrades,
-            eq(schema.investmentTrades.transactionId, schema.transactions.id),
-          )
-          .innerJoin(
-            schema.securities,
-            eq(schema.securities.id, schema.investmentTrades.securityId),
-          )
-          .where(eq(schema.transactions.subaccountId, subaccountId));
-        const symbols = new Map(rows.map((row) => [row.securityId, row.symbol]));
-        const { positions: local } = reducePortfolio(
-          rows.map((row) => ({
-            subaccountId,
-            // Only these types have trade rows
-            type: row.type as 'buy' | 'sell' | 'split' | 'security_transfer',
-            amount: row.amount,
-            startedDate: row.startedDate,
-            sequence: row.sequence,
-            trade: { securityId: row.securityId, quantity: row.quantity, price: row.price },
-          })),
+        const local = reducePortfolio(await getInvestmentEntries(tx, subaccountId));
+        const symbols = new Map(
+          (
+            await tx
+              .select({ id: schema.securities.id, symbol: schema.securities.symbol })
+              .from(schema.securities)
+              .where(
+                inArray(
+                  schema.securities.id,
+                  local.map((item) => item.securityId),
+                ),
+              )
+          ).map((row) => [row.id, row.symbol]),
         );
 
         const mismatches = findPositionMismatches(

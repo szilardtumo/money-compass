@@ -23,14 +23,15 @@ export function useHistoryRange() {
   return [range, setRange] as const;
 }
 
-const RANGE_MONTHS = { '6M': 6, '1Y': 12, YTD: new Date().getUTCMonth(), All: Infinity };
+const getRangeMonths = (range: HistoryRange) =>
+  ({ '6M': 6, '1Y': 12, YTD: new Date().getUTCMonth(), All: Infinity })[range];
 
 /**
  * The monthly points of the range. A point is the balance at the end of its month, so the range
  * starts with the one before it.
  */
 export function sliceHistory<T>(history: T[], range: HistoryRange) {
-  return history.slice(-(RANGE_MONTHS[range] + 2));
+  return history.slice(-(getRangeMonths(range) + 2));
 }
 
 /**
@@ -42,6 +43,8 @@ export function getRangeLabel(range: HistoryRange, firstDate: Date | undefined) 
     return undefined;
   }
   const start =
-    range === 'All' ? firstDate : max([firstDate, subMonths(new Date(), RANGE_MONTHS[range] + 1)]);
+    range === 'All'
+      ? firstDate
+      : max([firstDate, subMonths(new Date(), getRangeMonths(range) + 1)]);
   return `since ${formatDate(endOfMonth(start), 'd MMM yyyy')}`;
 }

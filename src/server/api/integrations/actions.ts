@@ -25,6 +25,7 @@ import { AUTH_COOKIE, CALLBACK_PATH } from './auth';
 import { IbkrCredentials, getIbkrIdentificationHash } from './providers/ibkr-flex';
 import { getInstitutions } from './queries';
 import { syncAccount } from './sync';
+import { getCurrencies } from '../currencies/queries';
 import { enrichMerchants } from '../merchants/categorize';
 
 /**
@@ -78,12 +79,14 @@ export const connectIbkr = authenticatedActionClient
   .action(async ({ parsedInput: { token, queryId, expiresAt }, ctx }) => {
     const credentials = encryptSecret(JSON.stringify({ token, queryId } satisfies IbkrCredentials));
     const now = new Date();
-    const statements = await fetchFlexStatement(token, queryId, {
-      from: subDays(now, 6),
-      to: now,
-    }).catch((error) => {
-      throw error instanceof IbkrFlexError ? new UserError(error.message) : error;
-    });
+    const [statements, currencies] = await Promise.all([
+      fetchFlexStatement(token, queryId, { from: subDays(now, 6), to: now }).catch((error) => {
+        throw error instanceof IbkrFlexError ? new UserError(error.message) : error;
+      }),
+      getCurrencies(),
+    ]);
+    // Subaccounts can only have the app's currencies
+    const supported = new Set(currencies.map((currency) => currency.id));
 
     await ctx.db.rls(async (tx) => {
       const [integration] = await tx
@@ -104,13 +107,15 @@ export const connectIbkr = authenticatedActionClient
         .returning();
 
       const accounts = statements.flatMap((statement) =>
-        Object.keys(statement.endingCash).map((currency) => ({
-          integrationId: integration.id,
-          externalId: statement.accountId,
-          identificationHash: getIbkrIdentificationHash(statement.accountId, currency),
-          name: statement.accountId,
-          currency,
-        })),
+        Object.keys(statement.endingCash)
+          .filter((currency) => supported.has(currency))
+          .map((currency) => ({
+            integrationId: integration.id,
+            externalId: statement.accountId,
+            identificationHash: getIbkrIdentificationHash(statement.accountId, currency),
+            name: statement.accountId,
+            currency,
+          })),
       );
       if (accounts.length) {
         await tx.insert(schema.integrationAccounts).values(accounts).onConflictDoNothing();
@@ -128,27 +133,20 @@ export const createInvestmentAccounts = authenticatedActionClient
   .inputSchema(z.uuid())
   .action(async ({ parsedInput: integrationId, ctx }) => {
     await ctx.db.rls(async (tx) => {
-      const [integrationAccounts, currencies] = await Promise.all([
-        tx
-          .select({
-            ...getTableColumns(schema.integrationAccounts),
-            accountId: schema.subaccounts.accountId,
-          })
-          .from(schema.integrationAccounts)
-          .leftJoin(
-            schema.subaccounts,
-            eq(schema.subaccounts.id, schema.integrationAccounts.subaccountId),
-          )
-          .where(eq(schema.integrationAccounts.integrationId, integrationId)),
-        tx.select({ id: schema.currencies.id }).from(schema.currencies),
-      ]);
-      // Subaccounts can only have the app's currencies
-      const supported = new Set(currencies.map((currency) => currency.id));
-      const unlinked = integrationAccounts.filter(
-        (account) => !account.subaccountId && supported.has(account.currency),
-      );
+      const integrationAccounts = await tx
+        .select({
+          ...getTableColumns(schema.integrationAccounts),
+          accountId: schema.subaccounts.accountId,
+        })
+        .from(schema.integrationAccounts)
+        .leftJoin(
+          schema.subaccounts,
+          eq(schema.subaccounts.id, schema.integrationAccounts.subaccountId),
+        )
+        .where(eq(schema.integrationAccounts.integrationId, integrationId));
+      const unlinked = integrationAccounts.filter((account) => !account.subaccountId);
       if (!unlinked.length) {
-        throw new UserError('Every IBKR currency the app supports is already linked.');
+        throw new UserError('Every IBKR account and currency is already linked.');
       }
 
       const accountId =

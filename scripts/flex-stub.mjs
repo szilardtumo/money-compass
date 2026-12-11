@@ -36,7 +36,7 @@ function statement({ fd, td }) {
   return fixture
     .split('\n')
     .filter((line) => {
-      if (!/<(Trade|CashTransaction|CorporateAction) /.test(line) || !fd) return true;
+      if (!/<(Trade|CashTransaction|CorporateAction|Transfer) /.test(line) || !fd) return true;
       const date = line.match(/(?:tradeDate|reportDate)="(\d{8})"/)[1];
       return date >= fd && date <= td;
     })

@@ -12,7 +12,6 @@ import type { ProviderEntry } from '../providers';
 import { insertBalanceCorrection, linkTransactions } from '../sync';
 
 export const enableBankingProvider = {
-  label: 'Enable Banking',
   // PSD2 lets banks refuse more than 4 requests a day made without the user, and a sync makes 2
   dailySyncLimit: 2,
   expiryWarningDays: 7,
@@ -58,22 +57,20 @@ export const enableBankingProvider = {
           ),
         );
 
-      const known = refs.length
-        ? await tx
-            .select({
-              id: schema.transactions.id,
-              externalRef: schema.transactions.externalRef,
-              amount: schema.transactions.amount,
-              isPending,
-            })
-            .from(schema.transactions)
-            .where(
-              and(
-                eq(schema.transactions.subaccountId, subaccountId),
-                inArray(schema.transactions.externalRef, refs),
-              ),
-            )
-        : [];
+      const known = await tx
+        .select({
+          id: schema.transactions.id,
+          externalRef: schema.transactions.externalRef,
+          amount: schema.transactions.amount,
+          isPending,
+        })
+        .from(schema.transactions)
+        .where(
+          and(
+            eq(schema.transactions.subaccountId, subaccountId),
+            inArray(schema.transactions.externalRef, refs),
+          ),
+        );
       const knownByRef = new Map(known.map((row) => [row.externalRef, row]));
       const imported = bankTransactions.filter((item) => !knownByRef.has(item.externalRef));
       // Known pending transactions take the bank's latest data, like the final amount once booked

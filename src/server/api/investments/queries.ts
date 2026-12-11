@@ -1,13 +1,14 @@
 import 'server-only';
 
 import { subDays } from 'date-fns';
-import { and, asc, desc, eq, gte, inArray, ne, or, sql, sum } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql, sum } from 'drizzle-orm';
 
 import { createApiContext, createApiQuery } from '@/lib/api';
 import { reducePortfolio } from '@/lib/investments/portfolio';
 import { toMainCurrency } from '@/lib/utils/currencies';
 import { formatUtcDay } from '@/lib/utils/formatters';
 import { groupBy } from '@/lib/utils/group-by';
+import { sumBy } from '@/lib/utils/sum-by';
 import { schema } from '@/server/db';
 
 import {
@@ -26,8 +27,9 @@ import {
   toMainCurrencyEntries,
   toPortfolioHistory,
 } from './overview';
-import { getInvestmentEntries } from './valuation';
+import { getInvestmentEntries, selectCloses } from './valuation';
 import { getAccounts } from '../accounts/queries';
+import { transactionDay } from '../categories/joins';
 import { getMainCurrencyWithConverter, getMainCurrencyWithMapper } from '../currencies/queries';
 
 /**
@@ -76,10 +78,10 @@ export const getHoldings = createApiQuery<void, Holding[]>(async () => {
   const subaccountPositions = subaccounts.flatMap((subaccount) => {
     const mainEntries = toMainCurrencyEntries(subaccount.entries, subaccount.currency, convert);
     // The same positions, in the same order, with the cost at the rate of each trade's day
-    const inMain = reducePortfolio(mainEntries).positions;
+    const inMain = reducePortfolio(mainEntries);
     const atYearStart = reducePortfolio(
       subaccount.entries.filter((entry) => formatUtcDay(entry.startedDate) < yearStart),
-    ).positions;
+    );
     const yearTrades = mainEntries.flatMap((entry) =>
       'trade' in entry &&
       (entry.type === 'buy' || entry.type === 'sell') &&
@@ -89,7 +91,7 @@ export const getHoldings = createApiQuery<void, Holding[]>(async () => {
     );
     return (
       reducePortfolio(subaccount.entries)
-        .positions.map((position, index) => {
+        .map((position, index) => {
           const trades = yearTrades.filter(
             (entry) => entry.trade.securityId === position.securityId,
           );
@@ -138,24 +140,11 @@ export const getHoldings = createApiQuery<void, Holding[]>(async () => {
   }
 
   const s = schema.securities;
-  const p = schema.securityPrices;
   const [securities, closes] = await db.rls((tx) =>
     Promise.all([
       tx.select().from(s).where(inArray(s.id, securityIds)),
-      tx
-        .select({ securityId: p.securityId, date: p.date, close: p.close, currency: p.currency })
-        .from(p)
-        .innerJoin(s, eq(s.id, p.securityId))
-        .where(
-          and(
-            inArray(p.securityId, securityIds),
-            // With the last close of last year, which the year's gain starts from
-            gte(p.date, formatUtcDay(subDays(new Date(yearStart), 10))),
-            // Like the valuation, unpriced securities count only the broker's prices
-            or(eq(s.priceStatus, 'priced'), ne(p.source, 'yahoo')),
-          ),
-        )
-        .orderBy(asc(p.date)),
+      // With the last close of last year, which the year's gain starts from
+      selectCloses(tx, securityIds, formatUtcDay(subDays(new Date(yearStart), 10))),
     ]),
   );
   const securitiesById = new Map(securities.map((security) => [security.id, security]));
@@ -224,7 +213,6 @@ export const getPortfolioSummary = createApiQuery<void, PortfolioSummary | null>
         netInvested: history.at(-1)?.netInvested ?? 0,
         mainCurrency,
         mapper,
-        now: new Date(),
       })
     : null;
 });
@@ -251,7 +239,7 @@ const getDailyRows = createApiQuery<
       tx
         .select({
           subaccountId: t.subaccountId,
-          date: sql<string>`to_char(${t.startedDate} at time zone 'UTC', 'YYYY-MM-DD')`.as('date'),
+          date: transactionDay.as('date'),
           amount: sum(t.amount).mapWith(Number),
           contributions:
             sql`coalesce(sum(${t.amount}) filter (where ${inArray(t.type, ['deposit', 'withdrawal'])}), 0)`.mapWith(
@@ -433,62 +421,40 @@ export const getHoldingDetail = createApiQuery<string, HoldingDetail | null>(
     'use cache: private';
     const { db } = await createApiContext();
     const s = schema.securities;
-    const p = schema.securityPrices;
-    const t = schema.transactions;
-    const it = schema.investmentTrades;
-    const [subaccounts, holdings, payments, { convert }, [[security], trades, prices]] =
-      await Promise.all([
-        getBrokerSubaccounts(),
-        getHoldings(),
-        getDividendPayments(),
-        getMainCurrencyWithConverter(),
-        db.rls((tx) =>
-          Promise.all([
-            tx.select().from(s).where(eq(s.id, securityId)),
-            tx
-              .select({
-                transactionId: t.id,
-                subaccountId: t.subaccountId,
-                type: t.type,
-                date: t.startedDate,
-                quantity: it.quantity,
-                price: it.price,
-              })
-              .from(it)
-              .innerJoin(t, eq(t.id, it.transactionId))
-              .where(eq(it.securityId, securityId))
-              .orderBy(asc(t.startedDate)),
-            tx
-              .select({ date: p.date, close: p.close, currency: p.currency })
-              .from(p)
-              .innerJoin(s, eq(s.id, p.securityId))
-              .where(
-                and(
-                  eq(p.securityId, securityId),
-                  // Like the valuation, unpriced securities count only the broker's prices
-                  or(eq(s.priceStatus, 'priced'), ne(p.source, 'yahoo')),
-                ),
-              )
-              .orderBy(asc(p.date)),
-          ]),
-        ),
-      ]);
+    const [subaccounts, holdings, payments, { convert }, [[security], prices]] = await Promise.all([
+      getBrokerSubaccounts(),
+      getHoldings(),
+      getDividendPayments(),
+      getMainCurrencyWithConverter(),
+      db.rls((tx) =>
+        Promise.all([
+          tx.select().from(s).where(eq(s.id, securityId)),
+          selectCloses(tx, [securityId]),
+        ]),
+      ),
+    ]);
     // In the main currency at the rate of each trade's day
     const positions = subaccounts.flatMap((subaccount) =>
       reducePortfolio(toMainCurrencyEntries(subaccount.entries, subaccount.currency, convert))
-        .positions.filter((position) => position.securityId === securityId)
+        .filter((position) => position.securityId === securityId)
         .map((position) => ({ ...position, subaccount })),
     );
     if (!security || !positions.length) {
       return null;
     }
+    const trades = subaccounts
+      .flatMap((subaccount) =>
+        subaccount.entries.flatMap((entry) =>
+          'trade' in entry && entry.trade.securityId === securityId ? entry : [],
+        ),
+      )
+      .toSorted((a, b) => a.startedDate.getTime() - b.startedDate.getTime());
 
-    const sumOf = (values: number[]) => values.reduce((total, value) => total + value, 0);
     const held = holdings.filter((holding) => holding.securityId === securityId);
-    const quantity = sumOf(held.map((holding) => holding.quantity));
+    const quantity = sumBy(held, (holding) => holding.quantity);
     const dividends = payments.filter((payment) => isPaymentOf(payment, security));
     const subaccountIds = [...new Set([...trades, ...dividends].map((item) => item.subaccountId))];
-    const firstTrade = formatUtcDay(trades[0].date);
+    const firstTrade = formatUtcDay(trades[0].startedDate);
 
     return {
       securityId,
@@ -505,23 +471,23 @@ export const getHoldingDetail = createApiQuery<string, HoldingDetail | null>(
       currency: positions[0].subaccount.currency,
       quantity,
       averageCost: held.length
-        ? sumOf(held.map((holding) => holding.averageCost * holding.quantity)) / quantity
+        ? sumBy(held, (holding) => holding.averageCost * holding.quantity) / quantity
         : null,
-      value: sumOf(held.map((holding) => holding.value)),
-      unrealizedGain: sumOf(held.map((holding) => holding.unrealizedGain)),
-      realizedGain: sumOf(positions.map((position) => position.realizedGain)),
-      dividends: sumOf(dividends.map((payment) => payment.amount)),
+      value: sumBy(held, (holding) => holding.value),
+      unrealizedGain: sumBy(held, (holding) => holding.unrealizedGain),
+      realizedGain: sumBy(positions, (position) => position.realizedGain),
+      dividends: sumBy(dividends, (payment) => payment.amount),
       prices: prices
         .filter((price) => price.date >= firstTrade)
         .map(({ date, close }) => ({ date, close })),
       priceCurrency: prices.at(-1)?.currency ?? positions[0].subaccount.currency,
-      trades: trades.flatMap((trade) =>
-        trade.type === 'buy' || trade.type === 'sell'
+      trades: trades.flatMap((entry) =>
+        entry.type === 'buy' || entry.type === 'sell'
           ? {
-              date: formatUtcDay(trade.date),
-              type: trade.type,
-              quantity: Math.abs(trade.quantity),
-              price: trade.price,
+              date: formatUtcDay(entry.startedDate),
+              type: entry.type,
+              quantity: Math.abs(entry.trade.quantity),
+              price: entry.trade.price,
             }
           : [],
       ),
