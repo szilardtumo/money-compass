@@ -42,12 +42,17 @@ export interface Holding {
   lastPrice: number;
   priceCurrency: string;
   value: number;
+  /** Since bought, against the average cost */
   unrealizedGain: number;
+  /** This year: the change in value minus this year's buys plus its sells */
+  yearGain: number;
+  /** The value at the start of the year plus this year's buys, which `yearGain` compares with */
+  yearInvested: number;
   /** Since the previous close */
   dayChange: number;
-  /** The closes of the last 30 days, oldest first */
+  /** This year's closes after the last one of last year, oldest first */
   closes: number[];
-  /** Of the last close, or null without one in the last 30 days */
+  /** Of the last close, or null without one since late last year */
   lastPriceDate: string | null;
 }
 

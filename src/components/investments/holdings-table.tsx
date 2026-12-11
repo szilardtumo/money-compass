@@ -82,39 +82,36 @@ export function HoldingsTable({ holdings, mainCurrency }: HoldingsTableProps) {
         meta: { align: 'right' },
         cell: ({ getValue }) => formatPercent(getValue(), { maximumFractionDigits: 1 }),
       }),
-      columnHelper.accessor('unrealizedGain', {
-        header: 'Gain since bought',
+      columnHelper.accessor('yearGain', {
+        header: 'Gain this year',
         meta: { align: 'right' },
-        cell: ({ row: { original: holding } }) => {
-          const cost = holding.value - holding.unrealizedGain;
-          return (
-            <div
-              className={
-                holding.unrealizedGain > 0
-                  ? 'text-success'
-                  : holding.unrealizedGain < 0
-                    ? 'text-destructive'
-                    : undefined
-              }
-            >
-              <div className="whitespace-nowrap">
-                {format(holding.unrealizedGain, { signDisplay: 'exceptZero' })}
-              </div>
-              {cost > 0 && (
-                <div className="text-xs">
-                  {formatPercent(holding.unrealizedGain / cost, {
-                    maximumFractionDigits: 1,
-                    signDisplay: 'exceptZero',
-                  })}
-                </div>
-              )}
+        cell: ({ row: { original: holding } }) => (
+          <div
+            className={
+              holding.yearGain > 0
+                ? 'text-success'
+                : holding.yearGain < 0
+                  ? 'text-destructive'
+                  : undefined
+            }
+          >
+            <div className="whitespace-nowrap">
+              {format(holding.yearGain, { signDisplay: 'exceptZero' })}
             </div>
-          );
-        },
+            {holding.yearInvested > 0 && (
+              <div className="text-xs">
+                {formatPercent(holding.yearGain / holding.yearInvested, {
+                  maximumFractionDigits: 1,
+                  signDisplay: 'exceptZero',
+                })}
+              </div>
+            )}
+          </div>
+        ),
       }),
       columnHelper.display({
         id: 'trend',
-        header: '30 days',
+        header: 'This year',
         cell: ({ row: { original: holding } }) =>
           holding.closes.length > 1 && (
             <TrendLine

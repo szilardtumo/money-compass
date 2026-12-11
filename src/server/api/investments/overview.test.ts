@@ -48,6 +48,8 @@ const holding = (
   priceCurrency: currency,
   value,
   unrealizedGain,
+  yearGain: 0,
+  yearInvested: 0,
   dayChange,
   closes: [],
   lastPriceDate: null,

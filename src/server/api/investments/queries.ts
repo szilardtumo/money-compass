@@ -72,18 +72,42 @@ export const getHoldings = createApiQuery<void, Holding[]>(async () => {
     getBrokerSubaccounts(),
     getMainCurrencyWithConverter(),
   ]);
+  const yearStart = `${new Date().getUTCFullYear()}-01-01`;
   const subaccountPositions = subaccounts.flatMap((subaccount) => {
+    const mainEntries = toMainCurrencyEntries(subaccount.entries, subaccount.currency, convert);
     // The same positions, in the same order, with the cost at the rate of each trade's day
-    const inMain = reducePortfolio(
-      toMainCurrencyEntries(subaccount.entries, subaccount.currency, convert),
+    const inMain = reducePortfolio(mainEntries).positions;
+    const atYearStart = reducePortfolio(
+      subaccount.entries.filter((entry) => formatUtcDay(entry.startedDate) < yearStart),
     ).positions;
+    const yearTrades = mainEntries.flatMap((entry) =>
+      'trade' in entry &&
+      (entry.type === 'buy' || entry.type === 'sell') &&
+      formatUtcDay(entry.startedDate) >= yearStart
+        ? entry
+        : [],
+    );
     return (
       reducePortfolio(subaccount.entries)
-        .positions.map((position, index) => ({
-          ...position,
-          mainCostBasis: inMain[index].costBasis,
-          subaccount,
-        }))
+        .positions.map((position, index) => {
+          const trades = yearTrades.filter(
+            (entry) => entry.trade.securityId === position.securityId,
+          );
+          return {
+            ...position,
+            mainCostBasis: inMain[index].costBasis,
+            startQuantity: Math.max(
+              atYearStart.find((item) => item.securityId === position.securityId)?.quantity ?? 0,
+              0,
+            ),
+            yearFlow: trades.reduce((total, entry) => total + entry.amount, 0),
+            yearBought: trades.reduce(
+              (total, entry) => total + (entry.type === 'buy' ? -entry.amount : 0),
+              0,
+            ),
+            subaccount,
+          };
+        })
         // Float sums of fractional shares can leave dust after a full sell. A negative quantity
         // means missing history, like a sell synced before its buy, so it holds nothing to value.
         .filter((position) => position.quantity > 1e-9)
@@ -103,6 +127,9 @@ export const getHoldings = createApiQuery<void, Holding[]>(async () => {
       quantity: total.quantity + position.quantity,
       costBasis: total.costBasis + position.costBasis,
       mainCostBasis: total.mainCostBasis + position.mainCostBasis,
+      startQuantity: total.startQuantity + position.startQuantity,
+      yearFlow: total.yearFlow + position.yearFlow,
+      yearBought: total.yearBought + position.yearBought,
     })),
   );
   const securityIds = [...new Set(positions.map((position) => position.securityId))];
@@ -122,7 +149,8 @@ export const getHoldings = createApiQuery<void, Holding[]>(async () => {
         .where(
           and(
             inArray(p.securityId, securityIds),
-            gte(p.date, formatUtcDay(subDays(new Date(), 30))),
+            // With the last close of last year, which the year's gain starts from
+            gte(p.date, formatUtcDay(subDays(new Date(yearStart), 10))),
             // Like the valuation, unpriced securities count only the broker's prices
             or(eq(s.priceStatus, 'priced'), ne(p.source, 'yahoo')),
           ),
@@ -133,15 +161,25 @@ export const getHoldings = createApiQuery<void, Holding[]>(async () => {
   const securitiesById = new Map(securities.map((security) => [security.id, security]));
   const closesBySecurity = groupBy(closes, (item) => item.securityId);
 
-  return positions.map(({ subaccount, securityId, quantity, costBasis, mainCostBasis }) => {
+  return positions.map((position) => {
+    const { subaccount, securityId, quantity, costBasis, mainCostBasis } = position;
     const security = securitiesById.get(securityId)!;
-    const securityCloses = closesBySecurity[securityId] ?? [];
+    const allCloses = closesBySecurity[securityId] ?? [];
+    const startClose = allCloses.findLast((item) => item.date < yearStart);
+    const yearCloses = allCloses.filter((item) => item.date >= yearStart);
     const averageCost = costBasis / quantity;
-    const [previous, last] = securityCloses.slice(-2).map((item) => item.close);
+    const [previous, last] = allCloses.slice(-2).map((item) => item.close);
     const lastPrice = last ?? previous ?? averageCost;
-    const priceCurrency = securityCloses.at(-1)?.currency ?? subaccount.currency;
+    const priceCurrency = allCloses.at(-1)?.currency ?? subaccount.currency;
     const inMain = (amount: number) => toMainCurrency({ amount, currency: priceCurrency }, mapper);
     const value = inMain(quantity * lastPrice);
+    const startValue = convert(
+      {
+        amount: position.startQuantity * (startClose?.close ?? yearCloses[0]?.close ?? lastPrice),
+        currency: priceCurrency,
+      },
+      startClose?.date ?? yearStart,
+    );
 
     return {
       subaccountId: subaccount.id,
@@ -158,9 +196,11 @@ export const getHoldings = createApiQuery<void, Holding[]>(async () => {
       priceCurrency,
       value,
       unrealizedGain: value - mainCostBasis,
+      yearGain: value - startValue + position.yearFlow,
+      yearInvested: startValue + position.yearBought,
       dayChange: last === undefined ? 0 : inMain(quantity * (last - previous)),
-      closes: securityCloses.map((item) => item.close),
-      lastPriceDate: securityCloses.at(-1)?.date ?? null,
+      closes: [...(startClose ? [startClose] : []), ...yearCloses].map((item) => item.close),
+      lastPriceDate: allCloses.at(-1)?.date ?? null,
     };
   });
 });
