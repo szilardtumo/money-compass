@@ -6,6 +6,7 @@ import { ReactNode, useState } from 'react';
 import { useDrawerHref } from '@/components/drawers/drawer-link';
 import { useNavigate } from '@/components/navigation-progress';
 import { PeriodPicker } from '@/components/period-picker';
+import { PriceChangeBadge } from '@/components/ui/price-change-badge';
 import {
   Sheet,
   SheetContent,
@@ -29,8 +30,8 @@ interface DrawerSheetProps {
   actions?: ReactNode;
   /** Like "2026-10" or "2026", for a drawer that follows a period */
   period?: string;
-  /** The figures under the period picker, in the main currency */
-  stats: { label: string; value: number }[];
+  /** The figures under the period picker, in the main currency, with an optional change like 0.1 */
+  stats: { label: string; value: number; change?: number }[];
   /** A bar per month of the period's year, in the main currency */
   chart?: number[];
   mainCurrency: string;
@@ -89,11 +90,14 @@ export function DrawerSheet({
             {actions}
           </div>
           {period && <PeriodPicker period={period} className="justify-between" />}
-          <div className="flex items-end gap-6">
+          <div className="flex flex-wrap items-end gap-x-6 gap-y-3">
             {stats.map((stat) => (
               <div key={stat.label}>
                 <p className="text-xs text-muted-foreground">{stat.label}</p>
-                <p className="text-xl font-semibold">{format(stat.value)}</p>
+                <p className="flex items-center gap-2 text-xl font-semibold">
+                  {format(stat.value)}
+                  {stat.change !== undefined && <PriceChangeBadge percent={stat.change} />}
+                </p>
               </div>
             ))}
             {chart && selected && (

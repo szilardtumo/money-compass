@@ -3,10 +3,12 @@
 import { isBefore, max } from 'date-fns';
 import { eq, inArray } from 'drizzle-orm';
 import { revalidatePath } from 'next/cache';
+import { after } from 'next/server';
 import { returnValidationErrors } from 'next-safe-action';
 import { z } from 'zod';
 
 import { authenticatedActionClient } from '@/lib/api';
+import { UserError } from '@/lib/api/errors';
 import { formatDate } from '@/lib/utils/formatters';
 import { TYPES_WITHOUT_MERCHANT, getMerchantKey } from '@/lib/utils/merchants';
 import { setTransactionCategorySchema } from '@/lib/validation/categories';
@@ -16,6 +18,7 @@ import {
   updateBalancesSchema,
   updateTransactionSchema,
 } from '@/lib/validation/transactions';
+import { revalueSubaccount } from '@/server/api/investments/valuation';
 import { apiQueries } from '@/server/api/queries';
 import { schema } from '@/server/db';
 
@@ -50,7 +53,7 @@ export const updateBalances = authenticatedActionClient
     const newTransactions = Object.entries(balances)
       .map(([subaccountId, balance]) => ({
         subaccountId,
-        amount: balance - (subaccountBalances[subaccountId]?.balance ?? 0),
+        amount: balance - (subaccountBalances[subaccountId]?.cash ?? 0),
         type: 'correction' as const,
         description,
         startedDate: date ?? now,
@@ -100,14 +103,31 @@ export const updateTransaction = authenticatedActionClient
   .inputSchema(updateTransactionSchema)
   .action(async ({ parsedInput: params, ctx }) => {
     await ctx.db.rls(async (tx) => {
-      const [transaction] = await tx
+      const [row] = await tx
         .select()
         .from(schema.transactions)
+        .leftJoin(
+          schema.investmentTrades,
+          eq(schema.investmentTrades.transactionId, schema.transactions.id),
+        )
         .where(eq(schema.transactions.id, params.id));
-      if (!transaction) {
+      if (!row) {
         returnValidationErrors(updateTransactionSchema, {
           id: { _errors: ['Transaction not found.'] },
         });
+      }
+      const { transactions: transaction, investment_trades: trade } = row;
+
+      // The holdings are calculated from the trade, so it must stay as the broker reported it
+      if (
+        trade &&
+        (params.amount !== transaction.amount ||
+          params.type !== transaction.type ||
+          params.date.getTime() !== transaction.startedDate.getTime())
+      ) {
+        throw new UserError(
+          "The amount, type and date of a trade can't be changed. Edit the description only.",
+        );
       }
 
       // A synced transaction keeps the merchant of the bank's text, which an earlier edit may have
@@ -141,10 +161,21 @@ export const updateTransaction = authenticatedActionClient
 export const deleteTransactions = authenticatedActionClient
   .inputSchema(deleteTransactionsSchema)
   .action(async ({ parsedInput: { transactionIds }, ctx }) => {
-    await ctx.db.rls((tx) =>
-      tx.delete(schema.transactions).where(inArray(schema.transactions.id, transactionIds)),
-    );
+    const traded = await ctx.db.rls(async (tx) => {
+      const rows = await tx
+        .selectDistinct({ subaccountId: schema.transactions.subaccountId })
+        .from(schema.transactions)
+        .innerJoin(
+          schema.investmentTrades,
+          eq(schema.investmentTrades.transactionId, schema.transactions.id),
+        )
+        .where(inArray(schema.transactions.id, transactionIds));
+      await tx.delete(schema.transactions).where(inArray(schema.transactions.id, transactionIds));
+      return rows;
+    });
 
+    // The valuations come from the trades
+    after(() => Promise.all(traded.map(({ subaccountId }) => revalueSubaccount(subaccountId))));
     revalidatePath('/dashboard', 'layout');
   });
 

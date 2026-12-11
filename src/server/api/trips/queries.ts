@@ -22,12 +22,11 @@ import { createApiContext, createApiQuery } from '@/lib/api';
 import { env } from '@/lib/env';
 import { Transaction } from '@/lib/types/transactions.types';
 import { Trip, TripSuggestion } from '@/lib/types/trips.types';
-import { toMainCurrency } from '@/lib/utils/currencies';
 import { schema } from '@/server/db';
 
 import { askTripPlace } from './place';
-import { analyticsSide, categoryColumns, joinCategory } from '../categories/joins';
-import { getMainCurrencyWithMapper } from '../currencies/queries';
+import { analyticsSide, categoryColumns, joinCategory, transactionDay } from '../categories/joins';
+import { getMainCurrencyWithConverter } from '../currencies/queries';
 import { isCardTransaction } from '../merchants/categorize';
 import { getTransactions } from '../transactions/queries';
 
@@ -42,7 +41,7 @@ export const getTrips = createApiQuery<void, Trip[]>(async () => {
   'use cache: private';
   const { db } = await createApiContext();
 
-  const [trips, rows, { mapper }] = await Promise.all([
+  const [trips, rows, { convert }] = await Promise.all([
     db.rls((tx) =>
       tx
         .select({
@@ -70,6 +69,7 @@ export const getTrips = createApiQuery<void, Trip[]>(async () => {
               color: baseCategory.color,
             },
             currency: schema.subaccounts.currency,
+            day: transactionDay.as('day'),
             amount: sum(t.amount).mapWith(Number),
             transactionCount: sql<number>`count(*)`.mapWith(Number),
           })
@@ -82,9 +82,9 @@ export const getTrips = createApiQuery<void, Trip[]>(async () => {
           eq(baseCategory.id, sql`coalesce(${t.categoryId}, ${schema.merchants.categoryId})`),
         )
         .where(isNotNull(t.tripId))
-        .groupBy(t.tripId, sql`side`, baseCategory.id, schema.subaccounts.currency),
+        .groupBy(t.tripId, sql`side`, baseCategory.id, schema.subaccounts.currency, sql`day`),
     ),
-    getMainCurrencyWithMapper(),
+    getMainCurrencyWithConverter(),
   ]);
 
   const result = new Map(
@@ -108,7 +108,7 @@ export const getTrips = createApiQuery<void, Trip[]>(async () => {
     if (row.side === 'excluded') {
       continue;
     }
-    const amount = toMainCurrency(row, mapper);
+    const amount = convert(row, row.day);
     const key = row.baseCategory?.id ?? null;
     const item = trip.breakdown.get(key) ?? { category: row.baseCategory, total: 0 };
     trip.breakdown.set(key, item);
@@ -132,10 +132,10 @@ export const getTripSuggestions = createApiQuery<void, TripSuggestion[]>(async (
   'use cache: private';
   const { db } = await createApiContext();
   const currency = schema.subaccounts.currency;
-  const day = sql<string>`to_char(${t.startedDate} at time zone 'UTC', 'YYYY-MM-DD')`;
+  const day = transactionDay;
   const isPayment = and(eq(t.type, 'card_payment'), lt(t.amount, 0));
 
-  const [days, { mapper }] = await Promise.all([
+  const [days, { convert }] = await Promise.all([
     db.rls(async (tx) => {
       const [home] = await tx
         .select({ currency })
@@ -176,7 +176,7 @@ export const getTripSuggestions = createApiQuery<void, TripSuggestion[]>(async (
         .having(sql`count(*) >= 3`)
         .orderBy(sql`day`);
     }),
-    getMainCurrencyWithMapper(),
+    getMainCurrencyWithConverter(),
   ]);
 
   const suggestions: TripSuggestion[] = [];
@@ -192,7 +192,7 @@ export const getTripSuggestions = createApiQuery<void, TripSuggestion[]>(async (
         last.currencies.push(payment.currency);
       }
       last.transactionIds.push(payment.id);
-      last.total += toMainCurrency(payment, mapper);
+      last.total += convert(payment, day);
     }
   }
   return suggestions.toReversed();

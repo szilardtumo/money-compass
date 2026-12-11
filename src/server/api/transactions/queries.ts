@@ -4,13 +4,17 @@ import { and, count, desc, eq, gte, inArray, isNull, lte, sql, sum } from 'drizz
 import { alias } from 'drizzle-orm/pg-core';
 
 import { createApiContext, createApiQuery } from '@/lib/api';
-import { MissingExchangeRateError } from '@/lib/api/errors';
-import { CurrencyMapper } from '@/lib/types/currencies.types';
+import { DayConverter } from '@/lib/types/currencies.types';
 import { Transaction, TransactionHistory } from '@/lib/types/transactions.types';
 import { Paginated } from '@/lib/types/transport.types';
-import { toMainCurrency } from '@/lib/utils/currencies';
 import { groupBy } from '@/lib/utils/group-by';
-import { formatPeriodParam, getPeriodRange, parsePeriod, shiftPeriod } from '@/lib/utils/periods';
+import {
+  formatPeriodParam,
+  getLastDay,
+  getPeriodRange,
+  parsePeriod,
+  shiftPeriod,
+} from '@/lib/utils/periods';
 import { schema } from '@/server/db';
 
 import {
@@ -19,7 +23,8 @@ import {
   joinCategory,
   transactionMonth,
 } from '../categories/joins';
-import { getMainCurrencyWithMapper } from '../currencies/queries';
+import { getMainCurrencyWithConverter } from '../currencies/queries';
+import { addMarketValue, MonthlyBalances } from '../investments/valuation';
 
 type DbTransactionWithSubaccount = typeof schema.transactions.$inferSelect & {
   balance: number;
@@ -31,20 +36,16 @@ type DbTransactionWithSubaccount = typeof schema.transactions.$inferSelect & {
  *
  * @param data The database transaction with its balance and subaccount
  * @param mainCurrency The main currency of the user
- * @param mainCurrencyMapper The mapper of the main currency
+ * @param convert Converts to the main currency at the rate of the transaction's day
  * @returns The mapped Transaction
  */
 const mapTransactionData = (
   data: DbTransactionWithSubaccount,
   mainCurrency: string,
-  mainCurrencyMapper: CurrencyMapper,
+  convert: DayConverter,
 ): Transaction => {
   const originalCurrency = data.subaccount.currency;
-  const exchangeRate = mainCurrencyMapper[originalCurrency];
-
-  if (!exchangeRate) {
-    throw new MissingExchangeRateError(originalCurrency);
-  }
+  const exchangeRate = convert({ amount: 1, currency: originalCurrency }, data.startedDate);
 
   return {
     id: data.id,
@@ -216,9 +217,9 @@ export const getTransactions = createApiQuery<
     });
 
     // Run the database query and get the main currency in parallel
-    const [data, { mainCurrency, mapper: mainCurrencyMapper }] = await Promise.all([
+    const [data, { mainCurrency, convert }] = await Promise.all([
       query,
-      getMainCurrencyWithMapper(),
+      getMainCurrencyWithConverter(),
     ]);
 
     // Map the transactions to the Transaction domain model
@@ -239,7 +240,7 @@ export const getTransactions = createApiQuery<
             excluded: item.side === 'excluded',
           },
           mainCurrency,
-          mainCurrencyMapper,
+          convert,
         ),
       ),
       page,
@@ -257,9 +258,11 @@ export const getTransactionHistory = createApiQuery<void, TransactionHistory[]>(
   'use cache: private';
   const { db } = await createApiContext();
   const t = schema.transactions;
+  const v = schema.portfolioValuations;
+  const valuationMonth = sql`to_char(${v.date}, 'YYYY-MM')`;
 
-  const [{ mainCurrency, mapper }, accounts, sums] = await Promise.all([
-    getMainCurrencyWithMapper(),
+  const [{ mainCurrency, convert }, accounts, sums, valuations] = await Promise.all([
+    getMainCurrencyWithConverter(),
     db.rls((tx) => tx.query.accounts.findMany({ with: { subaccounts: true } })),
     db.rls((tx) =>
       tx
@@ -270,6 +273,17 @@ export const getTransactionHistory = createApiQuery<void, TransactionHistory[]>(
         })
         .from(t)
         .groupBy(t.subaccountId, sql`month`),
+    ),
+    // The last valuation of each month
+    db.rls((tx) =>
+      tx
+        .selectDistinctOn([v.subaccountId, valuationMonth], {
+          subaccountId: v.subaccountId,
+          date: v.date,
+          marketValue: v.marketValue,
+        })
+        .from(v)
+        .orderBy(v.subaccountId, valuationMonth, desc(v.date)),
     ),
   ]);
   if (!sums.length) {
@@ -289,11 +303,11 @@ export const getTransactionHistory = createApiQuery<void, TransactionHistory[]>(
   };
   const sumsByMonth = groupBy(sums, (item) => item.month);
 
-  const history: TransactionHistory[] = [];
+  const monthly: MonthlyBalances[] = [];
   for (let month = parsePeriod(firstMonth); ; month = shiftPeriod(month, 1)) {
     const param = formatPeriodParam(month);
     if (param > formatPeriodParam(now)) {
-      return history;
+      break;
     }
     // The current month includes the transactions dated later
     addMonths(
@@ -301,15 +315,18 @@ export const getTransactionHistory = createApiQuery<void, TransactionHistory[]>(
         ? sums.filter((item) => item.month >= param)
         : (sumsByMonth[param] ?? []),
     );
+    monthly.push({ month: param, balances: { ...balances } });
+  }
 
+  return addMarketValue(monthly, valuations).map(({ month, balances }) => {
     const accountBalances = Object.fromEntries(
       accounts.map((account) => {
         const subaccountBalances = Object.fromEntries(
           account.subaccounts.map((subaccount) => {
             const originalValue = balances[subaccount.id] ?? 0;
-            const mainCurrencyValue = toMainCurrency(
+            const mainCurrencyValue = convert(
               { amount: originalValue, currency: subaccount.currency },
-              mapper,
+              getLastDay(month),
             );
             return [subaccount.id, { originalValue, mainCurrencyValue }];
           }),
@@ -321,14 +338,14 @@ export const getTransactionHistory = createApiQuery<void, TransactionHistory[]>(
         return [account.id, { totalBalance, subaccountBalances }];
       }),
     );
-    history.push({
-      date: getPeriodRange(month).start,
+    return {
+      date: getPeriodRange(parsePeriod(month)).start,
       totalBalance: Object.values(accountBalances).reduce(
         (total, account) => total + account.totalBalance,
         0,
       ),
       accountBalances,
       mainCurrency,
-    });
-  }
+    };
+  });
 });

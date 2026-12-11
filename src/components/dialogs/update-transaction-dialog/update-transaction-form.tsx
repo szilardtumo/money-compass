@@ -19,7 +19,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { Selectbox } from '@/components/ui/selectbox';
 import { useHookFormActionWithToast } from '@/hooks/useActionWithToast';
-import { TRANSACTION_TYPE_OPTIONS } from '@/lib/types/transactions.types';
+import { TRADE_TYPES, TRANSACTION_TYPE_OPTIONS } from '@/lib/types/transactions.types';
 import { updateTransactionSchema } from '@/lib/validation/transactions';
 import { apiActions } from '@/server/api/actions';
 
@@ -55,6 +55,10 @@ export function UpdateTransactionForm({
     },
   );
 
+  const typeOptions = TRANSACTION_TYPE_OPTIONS.filter(
+    (option) => !TRADE_TYPES.includes(option.value) || option.value === defaultValues.type,
+  );
+
   return (
     <Form {...form}>
       <form onSubmit={handleSubmitWithAction} className="flex flex-col space-y-8">
@@ -65,7 +69,7 @@ export function UpdateTransactionForm({
             <FormItem>
               <FormLabel>Transaction type</FormLabel>
               <FormControl>
-                <Selectbox options={TRANSACTION_TYPE_OPTIONS} onValueChange={onChange} {...field} />
+                <Selectbox options={typeOptions} onValueChange={onChange} {...field} />
               </FormControl>
               <FormMessage />
             </FormItem>

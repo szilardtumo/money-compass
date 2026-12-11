@@ -1,0 +1,1 @@
+ALTER TABLE "portfolio_valuations" DROP COLUMN "cost_basis";

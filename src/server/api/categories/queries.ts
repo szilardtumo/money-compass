@@ -16,13 +16,12 @@ import {
 
 import { createApiContext, createApiQuery } from '@/lib/api';
 import { Category, CategoryMerchant, CategoryWithStats } from '@/lib/types/categories.types';
-import { toMainCurrency } from '@/lib/utils/currencies';
 import { getChartMonths, getPeriodRange, parsePeriod } from '@/lib/utils/periods';
 import { schema } from '@/server/db';
 
-import { categoryColumns, joinCategory } from './joins';
+import { categoryColumns, joinCategory, transactionDay } from './joins';
 import { getTotals } from '../analytics/queries';
-import { getMainCurrencyWithMapper } from '../currencies/queries';
+import { getMainCurrencyWithConverter } from '../currencies/queries';
 
 const t = schema.transactions;
 
@@ -117,7 +116,7 @@ export const getCategoryMerchants = createApiQuery<
     sql`${schema.categories.id} is not distinct from ${m.categoryId}`,
   );
 
-  const [rows, { mapper }] = await Promise.all([
+  const [rows, { convert }] = await Promise.all([
     db.rls((tx) =>
       joinCategory(
         tx
@@ -125,6 +124,8 @@ export const getCategoryMerchants = createApiQuery<
             id: sql<string>`${m.id}`,
             name: sql<string>`${m.name}`,
             currency: schema.subaccounts.currency,
+            // Only the period's transactions need their day's rate
+            day: sql<string | null>`case when ${inPeriod} then ${transactionDay} end`.as('day'),
             transactionCount: sql<number>`count(*) filter (where ${inPeriod})`.mapWith(Number),
             amount: sql<number>`coalesce(sum(${t.amount}) filter (where ${inPeriod}), 0)`.mapWith(
               Number,
@@ -141,9 +142,9 @@ export const getCategoryMerchants = createApiQuery<
             subaccountIds?.length ? inArray(t.subaccountId, subaccountIds) : undefined,
           ),
         )
-        .groupBy(m.id, schema.subaccounts.currency),
+        .groupBy(m.id, schema.subaccounts.currency, sql`day`),
     ),
-    getMainCurrencyWithMapper(),
+    getMainCurrencyWithConverter(),
   ]);
 
   // A merchant has a row per currency of its transactions
@@ -157,7 +158,8 @@ export const getCategoryMerchants = createApiQuery<
     };
     merchants.set(row.id, merchant);
     merchant.transactionCount += row.transactionCount;
-    merchant.total += toMainCurrency(row, mapper);
+    // Without a day, the merchant has no transactions in the period, so its amount is 0
+    merchant.total += convert(row, row.day ?? start);
   }
 
   return [...merchants.values()].toSorted(

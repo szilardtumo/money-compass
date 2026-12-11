@@ -1,7 +1,7 @@
 'use server';
 
-import { addSeconds } from 'date-fns';
-import { eq } from 'drizzle-orm';
+import { addSeconds, subDays } from 'date-fns';
+import { and, eq, getTableColumns } from 'drizzle-orm';
 import { revalidatePath } from 'next/cache';
 import { cookies, headers } from 'next/headers';
 import { after } from 'next/server';
@@ -10,17 +10,22 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 
 import { authenticatedActionClient } from '@/lib/api';
-import { NotFoundError } from '@/lib/api/errors';
+import { NotFoundError, UserError } from '@/lib/api/errors';
+import { encryptSecret } from '@/lib/crypto';
 import * as enableBanking from '@/lib/enable-banking';
+import { fetchFlexStatement, IbkrFlexError } from '@/lib/ibkr-flex';
 import {
+  connectIbkrSchema,
   setIntegrationAccountLinkSchema,
   startIntegrationAuthSchema,
 } from '@/lib/validation/integrations';
 import { schema } from '@/server/db';
 
 import { AUTH_COOKIE, CALLBACK_PATH } from './auth';
+import { IbkrCredentials, getIbkrIdentificationHash } from './providers/ibkr-flex';
 import { getInstitutions } from './queries';
 import { syncAccount } from './sync';
+import { getCurrencies } from '../currencies/queries';
 import { enrichMerchants } from '../merchants/categorize';
 
 /**
@@ -64,6 +69,113 @@ export const startIntegrationAuth = authenticatedActionClient
     return { url };
   });
 
+/**
+ * Connects IBKR accounts through an Activity Flex query. A week's statement proves that the token
+ * and the query work, and its Cash Report lists the currencies to link. Connecting the same query
+ * again renews its token, and its accounts keep their links.
+ */
+export const connectIbkr = authenticatedActionClient
+  .inputSchema(connectIbkrSchema)
+  .action(async ({ parsedInput: { token, queryId, expiresAt }, ctx }) => {
+    const credentials = encryptSecret(JSON.stringify({ token, queryId } satisfies IbkrCredentials));
+    const now = new Date();
+    const [statements, currencies] = await Promise.all([
+      fetchFlexStatement(token, queryId, { from: subDays(now, 6), to: now }).catch((error) => {
+        throw error instanceof IbkrFlexError ? new UserError(error.message) : error;
+      }),
+      getCurrencies(),
+    ]);
+    // Subaccounts can only have the app's currencies
+    const supported = new Set(currencies.map((currency) => currency.id));
+
+    await ctx.db.rls(async (tx) => {
+      const [integration] = await tx
+        .insert(schema.integrations)
+        .values({
+          provider: 'ibkr_flex',
+          externalId: queryId,
+          institutionName: 'Interactive Brokers',
+          institutionCountry: 'IE',
+          institutionLogoUrl: '',
+          expiresAt,
+          credentials,
+        })
+        .onConflictDoUpdate({
+          target: schema.integrations.externalId,
+          set: { expiresAt, credentials, revokedAt: null },
+        })
+        .returning();
+
+      const accounts = statements.flatMap((statement) =>
+        Object.keys(statement.endingCash)
+          .filter((currency) => supported.has(currency))
+          .map((currency) => ({
+            integrationId: integration.id,
+            externalId: statement.accountId,
+            identificationHash: getIbkrIdentificationHash(statement.accountId, currency),
+            name: statement.accountId,
+            currency,
+          })),
+      );
+      if (accounts.length) {
+        await tx.insert(schema.integrationAccounts).values(accounts).onConflictDoNothing();
+      }
+    });
+
+    revalidatePath('/dashboard', 'layout');
+  });
+
+/**
+ * Creates one investment account for the integration, with a subaccount per unlinked IBKR account
+ * and currency, and links them. When a subaccount is already linked, the new ones join its account.
+ */
+export const createInvestmentAccounts = authenticatedActionClient
+  .inputSchema(z.uuid())
+  .action(async ({ parsedInput: integrationId, ctx }) => {
+    await ctx.db.rls(async (tx) => {
+      const integrationAccounts = await tx
+        .select({
+          ...getTableColumns(schema.integrationAccounts),
+          accountId: schema.subaccounts.accountId,
+        })
+        .from(schema.integrationAccounts)
+        .leftJoin(
+          schema.subaccounts,
+          eq(schema.subaccounts.id, schema.integrationAccounts.subaccountId),
+        )
+        .where(eq(schema.integrationAccounts.integrationId, integrationId));
+      const unlinked = integrationAccounts.filter((account) => !account.subaccountId);
+      if (!unlinked.length) {
+        throw new UserError('Every IBKR account and currency is already linked.');
+      }
+
+      const accountId =
+        integrationAccounts.find((item) => item.accountId)?.accountId ??
+        (
+          await tx
+            .insert(schema.accounts)
+            .values({ name: 'Interactive Brokers', category: 'investment' })
+            .returning({ id: schema.accounts.id })
+        )[0].id;
+      for (const item of unlinked) {
+        const [subaccount] = await tx
+          .insert(schema.subaccounts)
+          .values({
+            accountId,
+            name: `${item.externalId} ${item.currency.toUpperCase()}`,
+            currency: item.currency,
+          })
+          .returning({ id: schema.subaccounts.id });
+        await tx
+          .update(schema.integrationAccounts)
+          .set({ subaccountId: subaccount.id, linkedAt: new Date(), syncedFrom: null })
+          .where(eq(schema.integrationAccounts.id, item.id));
+      }
+    });
+
+    revalidatePath('/dashboard', 'layout');
+  });
+
 export const deleteIntegration = authenticatedActionClient
   .inputSchema(z.uuid())
   .action(async ({ parsedInput: integrationId, ctx }) => {
@@ -71,7 +183,7 @@ export const deleteIntegration = authenticatedActionClient
       tx.delete(schema.integrations).where(eq(schema.integrations.id, integrationId)).returning(),
     );
 
-    if (integration) {
+    if (integration?.provider === 'enable_banking') {
       after(() =>
         enableBanking
           .deleteSession(integration.externalId)
@@ -85,6 +197,8 @@ export const deleteIntegration = authenticatedActionClient
 /**
  * Links a bank account to a subaccount with the same currency, or unlinks it.
  * A subaccount can only be linked to one bank account, so it's unlinked from the previous one.
+ * Linking an IBKR account deletes the subaccount's corrections, because the IBKR history replaces
+ * them, and the next sync imports the history again.
  */
 export const setIntegrationAccountLink = authenticatedActionClient
   .inputSchema(setIntegrationAccountLinkSchema)
@@ -94,6 +208,7 @@ export const setIntegrationAccountLink = authenticatedActionClient
         const [account, subaccount] = await Promise.all([
           tx.query.integrationAccounts.findFirst({
             where: eq(schema.integrationAccounts.id, integrationAccountId),
+            with: { integration: { columns: { provider: true } } },
           }),
           tx.query.subaccounts.findFirst({ where: eq(schema.subaccounts.id, subaccountId) }),
         ]);
@@ -110,11 +225,22 @@ export const setIntegrationAccountLink = authenticatedActionClient
           .update(schema.integrationAccounts)
           .set({ subaccountId: null, linkedAt: null })
           .where(eq(schema.integrationAccounts.subaccountId, subaccountId));
+
+        if (account.integration.provider === 'ibkr_flex') {
+          await tx
+            .delete(schema.transactions)
+            .where(
+              and(
+                eq(schema.transactions.subaccountId, subaccountId),
+                eq(schema.transactions.type, 'correction'),
+              ),
+            );
+        }
       }
 
       await tx
         .update(schema.integrationAccounts)
-        .set({ subaccountId, linkedAt: subaccountId ? new Date() : null })
+        .set({ subaccountId, linkedAt: subaccountId ? new Date() : null, syncedFrom: null })
         .where(eq(schema.integrationAccounts.id, integrationAccountId));
     });
 

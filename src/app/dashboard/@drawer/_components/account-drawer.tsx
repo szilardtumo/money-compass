@@ -4,7 +4,7 @@ import { AccountActionsDropdown } from '@/components/cards/accounts-card/account
 import { TransactionDayList } from '@/components/transactions/transaction-day-list';
 import { AccountIcon } from '@/components/ui/account-avatar';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { capitalize, formatCurrency } from '@/lib/utils/formatters';
+import { capitalize, formatCurrency, formatUtcDay, getChangeRatio } from '@/lib/utils/formatters';
 import {
   formatPeriodLabel,
   formatPeriodParam,
@@ -26,20 +26,28 @@ const COLOR = 'var(--chart-1)';
 export async function AccountDrawer({ accountId, period }: { accountId: string; period: string }) {
   const selected = parsePeriod(period);
   const { start, end } = getPeriodRange(selected);
-  const [accounts, history, { data: transactions }, categories, integrations, { mainCurrency }] =
-    await Promise.all([
-      apiQueries.accounts.getAccounts(),
-      apiQueries.transactions.getTransactionHistory(),
-      apiQueries.transactions.getTransactions({
-        accountId,
-        fromDate: start.toISOString(),
-        toDate: new Date(end.getTime() - 1).toISOString(),
-        pageSize: 10_000,
-      }),
-      apiQueries.categories.getCategories(),
-      apiQueries.integrations.getIntegrations(),
-      apiQueries.currencies.getMainCurrencyWithMapper(),
-    ]);
+  const [
+    accounts,
+    history,
+    { data: transactions },
+    categories,
+    integrations,
+    { mainCurrency },
+    portfolios,
+  ] = await Promise.all([
+    apiQueries.accounts.getAccounts(),
+    apiQueries.transactions.getTransactionHistory(),
+    apiQueries.transactions.getTransactions({
+      accountId,
+      fromDate: start.toISOString(),
+      toDate: new Date(end.getTime() - 1).toISOString(),
+      pageSize: 10_000,
+    }),
+    apiQueries.categories.getCategories(),
+    apiQueries.integrations.getIntegrations(),
+    apiQueries.currencies.getMainCurrencyWithMapper(),
+    apiQueries.investments.getAccountHistories(),
+  ]);
   const account = accounts.find((item) => item.id === accountId);
   // A deleted account closes the drawer
   if (!account) {
@@ -61,6 +69,10 @@ export async function AccountDrawer({ accountId, period }: { accountId: string; 
   const balance = balances.get(lastMonth ?? firstMonth) ?? 0;
   const before = balances.get(formatPeriodParam(shiftPeriod(parsePeriod(firstMonth), -1))) ?? 0;
   const label = formatPeriodLabel(selected);
+  // The broker account's value and net invested at the end of the period, at that day's rates
+  const portfolio = portfolios
+    .find((item) => item.id === account.id)
+    ?.history.findLast((point) => point.date < formatUtcDay(end));
   const syncedWith = new Map(
     integrations.flatMap((integration) =>
       integration.accounts.map((item) => [
@@ -91,6 +103,19 @@ export async function AccountDrawer({ accountId, period }: { accountId: string; 
           value: balance,
         },
         { label: `Change in ${label}`, value: balance - before },
+        ...(portfolio
+          ? [
+              { label: 'Net invested', value: portfolio.netInvested },
+              {
+                label: 'Total gain',
+                value: portfolio.value - portfolio.netInvested,
+                change: getChangeRatio(
+                  portfolio.value - portfolio.netInvested,
+                  portfolio.netInvested,
+                ),
+              },
+            ]
+          : []),
       ]}
       chart={months.map((month) => (month <= currentMonth ? (balances.get(month) ?? 0) : 0))}
       mainCurrency={mainCurrency}

@@ -4,10 +4,14 @@ import { apiQueries } from '@/server/api/queries';
 import { NetWorthChangesCardClient } from './net-worth-changes-card-client';
 
 /**
- * The change of the net worth in each month, split into what was saved and the rest.
+ * The change of the net worth in each month, split into what was saved, the market gains of the
+ * investments, the transfers and the change of the exchange rates, with the income and the money in the holdings to compare them with.
  */
 export async function NetWorthChangesCard({ className }: { className?: string }) {
-  const history = await apiQueries.transactions.getTransactionHistory();
+  const [history, marketGains] = await Promise.all([
+    apiQueries.transactions.getTransactionHistory(),
+    apiQueries.investments.getMarketGains(),
+  ]);
   if (!history.length) {
     return null;
   }
@@ -19,10 +23,34 @@ export async function NetWorthChangesCard({ className }: { className?: string })
     bucket: 'month',
   });
   const saved = new Map<string, number>();
+  const income = new Map<string, number>();
+  const excluded = new Map<string, number>();
   for (const row of totals) {
-    if (row.side !== 'excluded') {
-      saved.set(row.bucket, (saved.get(row.bucket) ?? 0) + row.amount);
+    const map = row.side === 'excluded' ? excluded : saved;
+    map.set(row.bucket, (map.get(row.bucket) ?? 0) + row.amount);
+    if (row.side === 'income') {
+      income.set(row.bucket, (income.get(row.bucket) ?? 0) + row.amount);
     }
+  }
+  const items = [];
+  let holdings = 0;
+  for (const [index, item] of history.entries()) {
+    const monthSaved = saved.get(months[index]) ?? 0;
+    const { gain = 0, bought = 0 } = marketGains[months[index]] ?? {};
+    const change = item.totalBalance - (history[index - 1]?.totalBalance ?? 0);
+    // Without the buys and sells, which only swap cash for holdings
+    const other = (excluded.get(months[index]) ?? 0) + bought;
+    items.push({
+      month: months[index],
+      saved: monthSaved,
+      income: income.get(months[index]) ?? 0,
+      marketGains: gain,
+      holdings,
+      bought,
+      other,
+      exchangeRates: change - monthSaved - gain - other,
+    });
+    holdings += gain + bought;
   }
 
   return (
@@ -30,11 +58,8 @@ export async function NetWorthChangesCard({ className }: { className?: string })
       className={className}
       mainCurrency={mainCurrency}
       firstDate={history[0].date}
-      months={history.map((item, index) => {
-        const monthSaved = saved.get(months[index]) ?? 0;
-        const change = item.totalBalance - (history[index - 1]?.totalBalance ?? 0);
-        return { month: months[index], saved: monthSaved, other: change - monthSaved };
-      })}
+      hasInvestments={Object.keys(marketGains).length > 0}
+      months={items}
     />
   );
 }

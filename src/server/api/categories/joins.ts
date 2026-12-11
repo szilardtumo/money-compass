@@ -27,6 +27,9 @@ export function joinCategory<T extends PgSelect>(query: T) {
     );
 }
 
+/** The UTC day of a transaction, like "YYYY-MM-DD" */
+export const transactionDay = sql<string>`to_char(${t.startedDate} at time zone 'UTC', 'YYYY-MM-DD')`;
+
 /** The UTC month of a transaction, like "YYYY-MM" */
 export const transactionMonth = sql<string>`to_char(date_trunc('month', ${t.startedDate} at time zone 'UTC'), 'YYYY-MM')`;
 

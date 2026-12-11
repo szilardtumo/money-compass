@@ -23,7 +23,7 @@ import { Input } from '@/components/ui/input';
 import { Selectbox } from '@/components/ui/selectbox';
 import { useHookFormActionWithToast } from '@/hooks/useActionWithToast';
 import { Account } from '@/lib/types/accounts.types';
-import { TRANSACTION_TYPE_OPTIONS } from '@/lib/types/transactions.types';
+import { TRADE_TYPES, TRANSACTION_TYPE_OPTIONS } from '@/lib/types/transactions.types';
 import { createTransactionSchema } from '@/lib/validation/transactions';
 import { apiActions } from '@/server/api/actions';
 
@@ -34,6 +34,10 @@ interface CreateTransactionFormProps {
 }
 
 type FormFields = z.infer<typeof createTransactionSchema>;
+
+const TYPE_OPTIONS = TRANSACTION_TYPE_OPTIONS.filter(
+  (option) => !TRADE_TYPES.includes(option.value),
+);
 
 export function CreateTransactionForm({
   accounts,
@@ -137,7 +141,7 @@ export function CreateTransactionForm({
             <FormItem>
               <FormLabel>Transaction type</FormLabel>
               <FormControl>
-                <Selectbox options={TRANSACTION_TYPE_OPTIONS} onValueChange={onChange} {...field} />
+                <Selectbox options={TYPE_OPTIONS} onValueChange={onChange} {...field} />
               </FormControl>
               <FormMessage />
             </FormItem>

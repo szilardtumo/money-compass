@@ -1,5 +1,7 @@
 'use client';
 
+import { cn } from 'cn';
+
 import { AccountActionsDropdown } from '@/components/cards/accounts-card/account-actions-dropdown';
 import { CreateAccountButton } from '@/components/cards/accounts-card/create-account-button';
 import { NoAccountsPlaceholder } from '@/components/cards/accounts-card/no-accounts-placeholder';
@@ -14,7 +16,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { chartColors } from '@/components/ui/chart';
 import { TrendLine } from '@/components/ui/trend-line';
 import { Account } from '@/lib/types/accounts.types';
-import { capitalize, formatCurrency, formatPercent } from '@/lib/utils/formatters';
+import { capitalize, formatCurrency, formatPercent, getChangeColor } from '@/lib/utils/formatters';
 
 interface AccountsTrendCardClientProps {
   accounts: Account[];
@@ -115,13 +117,7 @@ export function AccountsTrendCardClient({
                         {format(account.totalBalance)}
                       </p>
                       <p
-                        className={
-                          change > 0
-                            ? 'text-xs text-success'
-                            : change < 0
-                              ? 'text-xs text-destructive'
-                              : 'text-xs text-muted-foreground'
-                        }
+                        className={cn('text-xs', getChangeColor(change) ?? 'text-muted-foreground')}
                       >
                         {formatChange(values[0] ?? 0, values.at(-1) ?? 0)}
                       </p>
