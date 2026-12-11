@@ -26,6 +26,17 @@ const MAX_WINDOWS_PER_SYNC = 4;
 
 const addDays = (date: Date, days: number) => new Date(date.getTime() + days * 86_400_000);
 
+// The default categories of the rows that have no merchant to take one from. A renamed or deleted
+// category leaves its rows uncategorized. The migration categorize_ibkr_transactions matches these.
+const getCategoryName = (entry: { type: string; amount: number }) =>
+  ({
+    dividend: 'Other income',
+    interest: entry.amount > 0 ? 'Other income' : 'Fees',
+    broker_fee: 'Fees',
+    withholding_tax: 'Taxes',
+    transfer: 'Own transfers',
+  })[entry.type];
+
 /** One integration account per IBKR account and currency */
 export const getIbkrIdentificationHash = (accountId: string, currency: string) =>
   createHash('sha256').update(`${accountId}:${currency}`).digest('hex');
@@ -306,6 +317,10 @@ export const ibkrFlexProvider = {
       });
 
       if (imported.length) {
+        const categories = await tx
+          .select({ id: schema.categories.id, name: schema.categories.name })
+          .from(schema.categories)
+          .where(eq(schema.categories.userId, userId));
         const inserted = await tx
           .insert(schema.transactions)
           .values(
@@ -316,6 +331,7 @@ export const ibkrFlexProvider = {
               completedDate: entry.date,
               description: entry.description,
               type: entry.type,
+              categoryId: categories.find((item) => item.name === getCategoryName(entry))?.id,
               bankData:
                 entry.isin || entry.actionId
                   ? { isin: entry.isin ?? undefined, actionId: entry.actionId }
