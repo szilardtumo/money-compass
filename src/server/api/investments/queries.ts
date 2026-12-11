@@ -1,12 +1,10 @@
 import 'server-only';
 
-import { min, subDays } from 'date-fns';
+import { subDays } from 'date-fns';
 import { and, asc, desc, eq, gte, inArray, ne, or, sql, sum } from 'drizzle-orm';
-import { cacheLife } from 'next/cache';
 
 import { createApiContext, createApiQuery } from '@/lib/api';
 import { reducePortfolio } from '@/lib/investments/portfolio';
-import { fetchFxSeries } from '@/lib/market-data';
 import { toMainCurrency } from '@/lib/utils/currencies';
 import { formatUtcDay } from '@/lib/utils/formatters';
 import { groupBy } from '@/lib/utils/group-by';
@@ -25,11 +23,12 @@ import {
   PortfolioSummary,
   summarizePortfolio,
   sumMarketGains,
+  toMainCurrencyEntries,
   toPortfolioHistory,
 } from './overview';
 import { getInvestmentEntries } from './valuation';
 import { getAccounts } from '../accounts/queries';
-import { getMainCurrencyWithMapper } from '../currencies/queries';
+import { getMainCurrencyWithConverter, getMainCurrencyWithMapper } from '../currencies/queries';
 
 /**
  * Returns the subaccounts of the investment accounts that have broker transactions, with those
@@ -69,17 +68,27 @@ const getBrokerSubaccounts = createApiQuery<void, BrokerSubaccount[]>(async () =
 export const getHoldings = createApiQuery<void, Holding[]>(async () => {
   'use cache: private';
   const { db } = await createApiContext();
-  const [subaccounts, { mapper }] = await Promise.all([
+  const [subaccounts, { mapper, convert }] = await Promise.all([
     getBrokerSubaccounts(),
-    getMainCurrencyWithMapper(),
+    getMainCurrencyWithConverter(),
   ]);
-  const subaccountPositions = subaccounts.flatMap((subaccount) =>
-    reducePortfolio(subaccount.entries)
-      // Float sums of fractional shares can leave dust after a full sell. A negative quantity means
-      // missing history, like a sell synced before its buy, so it holds nothing to value.
-      .positions.filter((position) => position.quantity > 1e-9)
-      .map((position) => ({ ...position, subaccount })),
-  );
+  const subaccountPositions = subaccounts.flatMap((subaccount) => {
+    // The same positions, in the same order, with the cost at the rate of each trade's day
+    const inMain = reducePortfolio(
+      toMainCurrencyEntries(subaccount.entries, subaccount.currency, convert),
+    ).positions;
+    return (
+      reducePortfolio(subaccount.entries)
+        .positions.map((position, index) => ({
+          ...position,
+          mainCostBasis: inMain[index].costBasis,
+          subaccount,
+        }))
+        // Float sums of fractional shares can leave dust after a full sell. A negative quantity
+        // means missing history, like a sell synced before its buy, so it holds nothing to value.
+        .filter((position) => position.quantity > 1e-9)
+    );
+  });
   // An account holds a security once, even when several of its subaccounts bought it, like two
   // IBKR accounts under one investment account
   const positions = Object.values(
@@ -93,6 +102,7 @@ export const getHoldings = createApiQuery<void, Holding[]>(async () => {
       ...total,
       quantity: total.quantity + position.quantity,
       costBasis: total.costBasis + position.costBasis,
+      mainCostBasis: total.mainCostBasis + position.mainCostBasis,
     })),
   );
   const securityIds = [...new Set(positions.map((position) => position.securityId))];
@@ -123,7 +133,7 @@ export const getHoldings = createApiQuery<void, Holding[]>(async () => {
   const securitiesById = new Map(securities.map((security) => [security.id, security]));
   const closesBySecurity = groupBy(closes, (item) => item.securityId);
 
-  return positions.map(({ subaccount, securityId, quantity, costBasis }) => {
+  return positions.map(({ subaccount, securityId, quantity, costBasis, mainCostBasis }) => {
     const security = securitiesById.get(securityId)!;
     const securityCloses = closesBySecurity[securityId] ?? [];
     const averageCost = costBasis / quantity;
@@ -147,8 +157,7 @@ export const getHoldings = createApiQuery<void, Holding[]>(async () => {
       lastPrice,
       priceCurrency,
       value,
-      unrealizedGain:
-        value - toMainCurrency({ amount: costBasis, currency: subaccount.currency }, mapper),
+      unrealizedGain: value - mainCostBasis,
       dayChange: last === undefined ? 0 : inMain(quantity * (last - previous)),
       closes: securityCloses.map((item) => item.close),
       lastPriceDate: securityCloses.at(-1)?.date ?? null,
@@ -179,40 +188,6 @@ export const getPortfolioSummary = createApiQuery<void, PortfolioSummary | null>
       })
     : null;
 });
-
-async function fetchCachedFxSeries(base: string, quotes: string[], from: string) {
-  'use cache: remote';
-  cacheLife('hours');
-  return fetchFxSeries(base, quotes, new Date(from));
-}
-
-/** The daily rates from the main currency to the other currencies of the broker subaccounts */
-const getHistoricalRates = createApiQuery<void, Record<string, Record<string, number>>>(
-  async () => {
-    'use cache: private';
-    const [subaccounts, { mainCurrency }] = await Promise.all([
-      getBrokerSubaccounts(),
-      getMainCurrencyWithMapper(),
-    ]);
-    const currencies = [...new Set(subaccounts.map((subaccount) => subaccount.currency))]
-      .filter((currency) => currency !== mainCurrency)
-      .toSorted();
-    const dates = subaccounts.flatMap((subaccount) =>
-      subaccount.entries.map((entry) => entry.startedDate),
-    );
-    if (!currencies.length || !dates.length) {
-      return {};
-    }
-
-    // Without them, the history falls back to today's rates
-    return fetchCachedFxSeries(mainCurrency, currencies, formatUtcDay(min(dates))).catch(
-      (error) => {
-        console.error('Failed to fetch the historical exchange rates:', error);
-        return {};
-      },
-    );
-  },
-);
 
 /**
  * Returns the sum of each broker subaccount's transactions per day, and of its deposits and
@@ -261,14 +236,13 @@ const getDailyRows = createApiQuery<
  */
 export const getPortfolioHistory = createApiQuery<void, PortfolioHistoryPoint[]>(async () => {
   'use cache: private';
-  const [subaccounts, rows, fx, { mapper }] = await Promise.all([
+  const [subaccounts, rows, { convert }] = await Promise.all([
     getBrokerSubaccounts(),
     getDailyRows(),
-    getHistoricalRates(),
-    getMainCurrencyWithMapper(),
+    getMainCurrencyWithConverter(),
   ]);
 
-  return toPortfolioHistory({ subaccounts, ...rows, mapper, fx, to: formatUtcDay(new Date()) });
+  return toPortfolioHistory({ subaccounts, ...rows, convert, to: formatUtcDay(new Date()) });
 });
 
 /**
@@ -279,11 +253,10 @@ export const getAccountHistories = createApiQuery<
   { id: string; name: string; history: PortfolioHistoryPoint[] }[]
 >(async () => {
   'use cache: private';
-  const [subaccounts, { days, valuations }, fx, { mapper }] = await Promise.all([
+  const [subaccounts, { days, valuations }, { convert }] = await Promise.all([
     getBrokerSubaccounts(),
     getDailyRows(),
-    getHistoricalRates(),
-    getMainCurrencyWithMapper(),
+    getMainCurrencyWithConverter(),
   ]);
 
   return Object.values(groupBy(subaccounts, (subaccount) => subaccount.accountId)).map(
@@ -296,8 +269,7 @@ export const getAccountHistories = createApiQuery<
           subaccounts: accountSubaccounts,
           days: days.filter((item) => ids.has(item.subaccountId)),
           valuations: valuations.filter((item) => ids.has(item.subaccountId)),
-          mapper,
-          fx,
+          convert,
           to: formatUtcDay(new Date()),
         }),
       };
@@ -311,9 +283,9 @@ export const getAccountHistories = createApiQuery<
 export const getMarketGains = createApiQuery<void, Record<string, MarketGain>>(async () => {
   'use cache: private';
   const { db } = await createApiContext();
-  const [subaccounts, { mapper }] = await Promise.all([
+  const [subaccounts, { convert }] = await Promise.all([
     getBrokerSubaccounts(),
-    getMainCurrencyWithMapper(),
+    getMainCurrencyWithConverter(),
   ]);
   if (!subaccounts.length) {
     return {};
@@ -339,7 +311,7 @@ export const getMarketGains = createApiQuery<void, Record<string, MarketGain>>(a
       .orderBy(v.subaccountId, month, desc(v.date)),
   );
 
-  return sumMarketGains({ subaccounts, valuations, mapper });
+  return sumMarketGains({ subaccounts, valuations, convert });
 });
 
 /**
@@ -348,9 +320,9 @@ export const getMarketGains = createApiQuery<void, Record<string, MarketGain>>(a
 const getDividendPayments = createApiQuery<void, DividendPayment[]>(async () => {
   'use cache: private';
   const { db } = await createApiContext();
-  const [subaccounts, { mapper }] = await Promise.all([
+  const [subaccounts, { convert }] = await Promise.all([
     getBrokerSubaccounts(),
-    getMainCurrencyWithMapper(),
+    getMainCurrencyWithConverter(),
   ]);
   const currencies = new Map(subaccounts.map((subaccount) => [subaccount.id, subaccount.currency]));
   if (!currencies.size) {
@@ -378,10 +350,7 @@ const getDividendPayments = createApiQuery<void, DividendPayment[]>(async () => 
 
   return rows.map((row) => ({
     ...row,
-    amount: toMainCurrency(
-      { amount: row.amount, currency: currencies.get(row.subaccountId)! },
-      mapper,
-    ),
+    amount: convert({ amount: row.amount, currency: currencies.get(row.subaccountId)! }, row.date),
   }));
 });
 
@@ -427,12 +396,12 @@ export const getHoldingDetail = createApiQuery<string, HoldingDetail | null>(
     const p = schema.securityPrices;
     const t = schema.transactions;
     const it = schema.investmentTrades;
-    const [subaccounts, holdings, payments, { mapper }, [[security], trades, prices]] =
+    const [subaccounts, holdings, payments, { convert }, [[security], trades, prices]] =
       await Promise.all([
         getBrokerSubaccounts(),
         getHoldings(),
         getDividendPayments(),
-        getMainCurrencyWithMapper(),
+        getMainCurrencyWithConverter(),
         db.rls((tx) =>
           Promise.all([
             tx.select().from(s).where(eq(s.id, securityId)),
@@ -464,8 +433,9 @@ export const getHoldingDetail = createApiQuery<string, HoldingDetail | null>(
           ]),
         ),
       ]);
+    // In the main currency at the rate of each trade's day
     const positions = subaccounts.flatMap((subaccount) =>
-      reducePortfolio(subaccount.entries)
+      reducePortfolio(toMainCurrencyEntries(subaccount.entries, subaccount.currency, convert))
         .positions.filter((position) => position.securityId === securityId)
         .map((position) => ({ ...position, subaccount })),
     );
@@ -499,14 +469,7 @@ export const getHoldingDetail = createApiQuery<string, HoldingDetail | null>(
         : null,
       value: sumOf(held.map((holding) => holding.value)),
       unrealizedGain: sumOf(held.map((holding) => holding.unrealizedGain)),
-      realizedGain: sumOf(
-        positions.map((position) =>
-          toMainCurrency(
-            { amount: position.realizedGain, currency: position.subaccount.currency },
-            mapper,
-          ),
-        ),
-      ),
+      realizedGain: sumOf(positions.map((position) => position.realizedGain)),
       dividends: sumOf(dividends.map((payment) => payment.amount)),
       prices: prices
         .filter((price) => price.date >= firstTrade)

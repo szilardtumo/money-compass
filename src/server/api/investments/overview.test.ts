@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { InvestmentEntry } from '@/lib/types/investments.types';
+import { createDayConverter } from '@/lib/utils/currencies';
 
 import {
   BrokerSubaccount,
@@ -212,8 +213,11 @@ describe('toPortfolioHistory', () => {
       subaccounts: [{ id: 'gbp', currency: 'gbp' }],
       days: [{ subaccountId: 'gbp', date: '2026-01-01', amount: 100, contributions: 100 }],
       valuations: [],
-      mapper: { eur: 1, gbp: 1.2 },
-      fx: { '2026-01-01': { gbp: 0.8 } },
+      convert: createDayConverter(
+        { '2026-01-01': { gbp: 0.8 } },
+        { eur: 1, gbp: 1.2 },
+        '2026-01-03',
+      ),
       to: '2026-01-03',
     });
     expect(history).toEqual([
@@ -302,7 +306,7 @@ describe('sumMarketGains', () => {
         valuation('2026-03-10', 525),
         valuation('2026-03-31', 600),
       ],
-      mapper: { eur: 1, usd: 0.5 },
+      convert: createDayConverter({}, { eur: 1, usd: 0.5 }),
     });
 
     // January: 1100 - 0 - 1000. February: 1050 - 1100. March: 600 - 1050 + 525. Halved to euros.

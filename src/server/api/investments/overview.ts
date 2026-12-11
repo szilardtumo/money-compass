@@ -1,11 +1,12 @@
 import { differenceInDays, subYears } from 'date-fns';
 
 import { CashFlow, xirr } from '@/lib/investments/xirr';
-import { CurrencyMapper } from '@/lib/types/currencies.types';
+import { CurrencyMapper, DayConverter } from '@/lib/types/currencies.types';
 import { InvestmentEntry } from '@/lib/types/investments.types';
 import { toMainCurrency } from '@/lib/utils/currencies';
 import { formatUtcDay } from '@/lib/utils/formatters';
 import { groupBy } from '@/lib/utils/group-by';
+import { getLastDay } from '@/lib/utils/periods';
 
 import { nextDay } from './valuation';
 
@@ -160,25 +161,18 @@ export function toPortfolioHistory({
   subaccounts,
   days,
   valuations,
-  mapper,
-  fx = {},
+  convert,
   to,
 }: {
   subaccounts: Pick<BrokerSubaccount, 'id' | 'currency'>[];
   days: { subaccountId: string; date: string; amount: number; contributions: number }[];
   valuations: { subaccountId: string; date: string; marketValue: number }[];
-  mapper: CurrencyMapper;
-  fx?: Record<string, Record<string, number>>;
+  convert: DayConverter;
   to: string;
 }): PortfolioHistoryPoint[] {
   const currencies = Object.fromEntries(subaccounts.map((item) => [item.id, item.currency]));
-  const fromMain: Record<string, number> = {};
-  const rate = (subaccountId: string, date: string) => {
-    const currency = currencies[subaccountId];
-    return date !== to && fromMain[currency]
-      ? 1 / fromMain[currency]
-      : toMainCurrency({ amount: 1, currency }, mapper);
-  };
+  const rate = (subaccountId: string, date: string) =>
+    convert({ amount: 1, currency: currencies[subaccountId] }, date);
   const daysByDate = groupBy(days, (item) => item.date);
   const valuationsByDate = groupBy(valuations, (item) => item.date);
   const cash: Record<string, number> = {};
@@ -188,7 +182,6 @@ export function toPortfolioHistory({
 
   const first = days.map((item) => item.date).toSorted()[0];
   for (let date = first; date && date <= to; date = nextDay(date)) {
-    Object.assign(fromMain, fx[date]);
     for (const item of daysByDate[date] ?? []) {
       cash[item.subaccountId] = (cash[item.subaccountId] ?? 0) + item.amount;
       netInvested += item.contributions * rate(item.subaccountId, date);
@@ -209,6 +202,24 @@ export function toPortfolioHistory({
   return points;
 }
 
+/** The entries with their amounts and prices in the main currency, at the rate of their day */
+export function toMainCurrencyEntries(
+  entries: InvestmentEntry[],
+  currency: string,
+  convert: DayConverter,
+): InvestmentEntry[] {
+  return entries.map((entry) => {
+    const inMain = (amount: number) => convert({ amount, currency }, entry.startedDate);
+    return 'trade' in entry
+      ? {
+          ...entry,
+          amount: inMain(entry.amount),
+          trade: { ...entry.trade, price: inMain(entry.trade.price) },
+        }
+      : { ...entry, amount: inMain(entry.amount) };
+  });
+}
+
 /** Of a month, in the main currency */
 export interface MarketGain {
   /** The change in the value of the holdings, apart from buying and selling them */
@@ -220,35 +231,38 @@ export interface MarketGain {
 /**
  * Returns the market gains of the subaccounts by month, like "2026-10", in the main currency: the
  * change in their market value plus their buys and sells, so buying shares with cash gains nothing.
+ * Valuations are the last of their month.
  */
 export function sumMarketGains({
   subaccounts,
   valuations,
-  mapper,
+  convert,
 }: {
   subaccounts: Pick<BrokerSubaccount, 'id' | 'currency' | 'entries'>[];
   valuations: { subaccountId: string; date: string; marketValue: number }[];
-  mapper: CurrencyMapper;
+  convert: DayConverter;
 }): Record<string, MarketGain> {
   const gains: Record<string, MarketGain> = {};
   const valuationsBySubaccount = groupBy(valuations, (item) => item.subaccountId);
+  const add = (date: string, key: keyof MarketGain, amount: number) => {
+    (gains[date.slice(0, 7)] ??= { gain: 0, bought: 0 })[key] += amount;
+  };
 
   for (const { id, currency, entries } of subaccounts) {
-    const add = (date: string, key: keyof MarketGain, amount: number) => {
-      const month = (gains[date.slice(0, 7)] ??= { gain: 0, bought: 0 });
-      month[key] += toMainCurrency({ amount, currency }, mapper);
-    };
+    // At the rate of the month's end, like the net worth, so the gains include the currency's
     let previous = 0;
     for (const { date, marketValue } of (valuationsBySubaccount[id] ?? []).toSorted((a, b) =>
       a.date.localeCompare(b.date),
     )) {
-      add(date, 'gain', marketValue - previous);
-      previous = marketValue;
+      const value = convert({ amount: marketValue, currency }, getLastDay(date.slice(0, 7)));
+      add(date, 'gain', value - previous);
+      previous = value;
     }
     for (const entry of entries) {
       if (entry.type === 'buy' || entry.type === 'sell') {
-        add(formatUtcDay(entry.startedDate), 'gain', entry.amount);
-        add(formatUtcDay(entry.startedDate), 'bought', -entry.amount);
+        const amount = convert({ amount: entry.amount, currency }, entry.startedDate);
+        add(formatUtcDay(entry.startedDate), 'gain', amount);
+        add(formatUtcDay(entry.startedDate), 'bought', -amount);
       }
     }
   }

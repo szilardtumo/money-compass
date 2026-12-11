@@ -4,13 +4,17 @@ import { and, count, desc, eq, gte, inArray, isNull, lte, sql, sum } from 'drizz
 import { alias } from 'drizzle-orm/pg-core';
 
 import { createApiContext, createApiQuery } from '@/lib/api';
-import { MissingExchangeRateError } from '@/lib/api/errors';
-import { CurrencyMapper } from '@/lib/types/currencies.types';
+import { DayConverter } from '@/lib/types/currencies.types';
 import { Transaction, TransactionHistory } from '@/lib/types/transactions.types';
 import { Paginated } from '@/lib/types/transport.types';
-import { toMainCurrency } from '@/lib/utils/currencies';
 import { groupBy } from '@/lib/utils/group-by';
-import { formatPeriodParam, getPeriodRange, parsePeriod, shiftPeriod } from '@/lib/utils/periods';
+import {
+  formatPeriodParam,
+  getLastDay,
+  getPeriodRange,
+  parsePeriod,
+  shiftPeriod,
+} from '@/lib/utils/periods';
 import { schema } from '@/server/db';
 
 import {
@@ -19,7 +23,7 @@ import {
   joinCategory,
   transactionMonth,
 } from '../categories/joins';
-import { getMainCurrencyWithMapper } from '../currencies/queries';
+import { getMainCurrencyWithConverter } from '../currencies/queries';
 import { addMarketValue, MonthlyBalances } from '../investments/valuation';
 
 type DbTransactionWithSubaccount = typeof schema.transactions.$inferSelect & {
@@ -32,20 +36,16 @@ type DbTransactionWithSubaccount = typeof schema.transactions.$inferSelect & {
  *
  * @param data The database transaction with its balance and subaccount
  * @param mainCurrency The main currency of the user
- * @param mainCurrencyMapper The mapper of the main currency
+ * @param convert Converts to the main currency at the rate of the transaction's day
  * @returns The mapped Transaction
  */
 const mapTransactionData = (
   data: DbTransactionWithSubaccount,
   mainCurrency: string,
-  mainCurrencyMapper: CurrencyMapper,
+  convert: DayConverter,
 ): Transaction => {
   const originalCurrency = data.subaccount.currency;
-  const exchangeRate = mainCurrencyMapper[originalCurrency];
-
-  if (!exchangeRate) {
-    throw new MissingExchangeRateError(originalCurrency);
-  }
+  const exchangeRate = convert({ amount: 1, currency: originalCurrency }, data.startedDate);
 
   return {
     id: data.id,
@@ -217,9 +217,9 @@ export const getTransactions = createApiQuery<
     });
 
     // Run the database query and get the main currency in parallel
-    const [data, { mainCurrency, mapper: mainCurrencyMapper }] = await Promise.all([
+    const [data, { mainCurrency, convert }] = await Promise.all([
       query,
-      getMainCurrencyWithMapper(),
+      getMainCurrencyWithConverter(),
     ]);
 
     // Map the transactions to the Transaction domain model
@@ -240,7 +240,7 @@ export const getTransactions = createApiQuery<
             excluded: item.side === 'excluded',
           },
           mainCurrency,
-          mainCurrencyMapper,
+          convert,
         ),
       ),
       page,
@@ -261,8 +261,8 @@ export const getTransactionHistory = createApiQuery<void, TransactionHistory[]>(
   const v = schema.portfolioValuations;
   const valuationMonth = sql`to_char(${v.date}, 'YYYY-MM')`;
 
-  const [{ mainCurrency, mapper }, accounts, sums, valuations] = await Promise.all([
-    getMainCurrencyWithMapper(),
+  const [{ mainCurrency, convert }, accounts, sums, valuations] = await Promise.all([
+    getMainCurrencyWithConverter(),
     db.rls((tx) => tx.query.accounts.findMany({ with: { subaccounts: true } })),
     db.rls((tx) =>
       tx
@@ -324,9 +324,9 @@ export const getTransactionHistory = createApiQuery<void, TransactionHistory[]>(
         const subaccountBalances = Object.fromEntries(
           account.subaccounts.map((subaccount) => {
             const originalValue = balances[subaccount.id] ?? 0;
-            const mainCurrencyValue = toMainCurrency(
+            const mainCurrencyValue = convert(
               { amount: originalValue, currency: subaccount.currency },
-              mapper,
+              getLastDay(month),
             );
             return [subaccount.id, { originalValue, mainCurrencyValue }];
           }),

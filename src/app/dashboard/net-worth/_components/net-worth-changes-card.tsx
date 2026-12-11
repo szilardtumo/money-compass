@@ -5,7 +5,7 @@ import { NetWorthChangesCardClient } from './net-worth-changes-card-client';
 
 /**
  * The change of the net worth in each month, split into what was saved, the market gains of the
- * investments and the rest, with the income and the money in the holdings to compare them with.
+ * investments, the transfers and the change of the exchange rates, with the income and the money in the holdings to compare them with.
  */
 export async function NetWorthChangesCard({ className }: { className?: string }) {
   const [history, marketGains] = await Promise.all([
@@ -24,10 +24,10 @@ export async function NetWorthChangesCard({ className }: { className?: string })
   });
   const saved = new Map<string, number>();
   const income = new Map<string, number>();
+  const excluded = new Map<string, number>();
   for (const row of totals) {
-    if (row.side !== 'excluded') {
-      saved.set(row.bucket, (saved.get(row.bucket) ?? 0) + row.amount);
-    }
+    const map = row.side === 'excluded' ? excluded : saved;
+    map.set(row.bucket, (map.get(row.bucket) ?? 0) + row.amount);
     if (row.side === 'income') {
       income.set(row.bucket, (income.get(row.bucket) ?? 0) + row.amount);
     }
@@ -38,6 +38,8 @@ export async function NetWorthChangesCard({ className }: { className?: string })
     const monthSaved = saved.get(months[index]) ?? 0;
     const { gain = 0, bought = 0 } = marketGains[months[index]] ?? {};
     const change = item.totalBalance - (history[index - 1]?.totalBalance ?? 0);
+    // Without the buys and sells, which only swap cash for holdings
+    const other = (excluded.get(months[index]) ?? 0) + bought;
     items.push({
       month: months[index],
       saved: monthSaved,
@@ -45,7 +47,8 @@ export async function NetWorthChangesCard({ className }: { className?: string })
       marketGains: gain,
       holdings,
       bought,
-      other: change - monthSaved - gain,
+      other,
+      exchangeRates: change - monthSaved - gain - other,
     });
     holdings += gain + bought;
   }

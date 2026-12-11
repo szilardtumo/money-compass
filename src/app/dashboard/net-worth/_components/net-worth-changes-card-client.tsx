@@ -25,6 +25,8 @@ interface NetWorthChangesCardClientProps {
     /** Buys minus sells */
     bought: number;
     other: number;
+    /** The change of the balances in other currencies with the month-end rates */
+    exchangeRates: number;
   }[];
   /** Of the first month of the history */
   firstDate: Date;
@@ -35,7 +37,10 @@ interface NetWorthChangesCardClientProps {
 }
 
 /** `invested` is the value of the holdings at the start plus what was bought */
-type Totals = Record<'saved' | 'income' | 'marketGains' | 'invested' | 'other', number>;
+type Totals = Record<
+  'saved' | 'income' | 'marketGains' | 'invested' | 'other' | 'exchangeRates',
+  number
+>;
 
 const getColor = (value: number) =>
   value > 0 ? 'text-success' : value < 0 ? 'text-destructive' : undefined;
@@ -73,8 +78,9 @@ export function NetWorthChangesCardClient({
         ] as const)
       : []),
     ['Transfers and adjustments', item.other, false],
+    ['Exchange rates', item.exchangeRates, false],
   ];
-  const sum = (key: 'saved' | 'income' | 'marketGains' | 'bought' | 'other') =>
+  const sum = (key: 'saved' | 'income' | 'marketGains' | 'bought' | 'other' | 'exchangeRates') =>
     months.reduce((total, item) => total + item[key], 0);
   const totals = {
     saved: sum('saved'),
@@ -82,6 +88,7 @@ export function NetWorthChangesCardClient({
     marketGains: sum('marketGains'),
     invested: (months[0]?.holdings ?? 0) + sum('bought'),
     other: sum('other'),
+    exchangeRates: sum('exchangeRates'),
   };
 
   return (
@@ -94,18 +101,24 @@ export function NetWorthChangesCardClient({
           {hasInvestments &&
             'Market gains are the change in the value of your holdings, apart from buying and selling them. '}
           Transfers and adjustments are the transactions excluded from analytics, like top-ups from
-          accounts you don&apos;t track, currency exchanges and balance corrections.
+          accounts you don&apos;t track, currency exchanges and balance corrections. Exchange rates
+          is how your cash in other currencies changed as the rates moved, with each month valued at
+          its last day&apos;s rate.
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-6">
         <dl
           className={cn(
             'grid gap-4',
-            hasInvestments ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3',
+            hasInvestments ? 'grid-cols-2 sm:grid-cols-5' : 'grid-cols-2 sm:grid-cols-4',
           )}
         >
           {[
-            ['Net worth change', totals.saved + totals.marketGains + totals.other, false] as const,
+            [
+              'Net worth change',
+              totals.saved + totals.marketGains + totals.other + totals.exchangeRates,
+              false,
+            ] as const,
             ...getParts(totals),
           ].map(([label, value, note]) => (
             <div key={label}>
@@ -120,7 +133,7 @@ export function NetWorthChangesCardClient({
         <BarChart
           className="h-56"
           data={months.map((item) => {
-            const change = item.saved + item.marketGains + item.other;
+            const change = item.saved + item.marketGains + item.other + item.exchangeRates;
             return {
               label: formatPeriodLabel(parsePeriod(item.month), 'short'),
               Increase: change > 0 ? change : null,

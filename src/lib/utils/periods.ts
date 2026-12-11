@@ -67,3 +67,8 @@ export function getChartMonths(period: string) {
     formatPeriodParam({ unit: 'month', year, month }),
   );
 }
+
+/** The last day of a month like "2026-10", like "2026-10-31" */
+export function getLastDay(month: string) {
+  return new Date(getPeriodRange(parsePeriod(month)).end.getTime() - 1).toISOString().slice(0, 10);
+}
