@@ -14,6 +14,8 @@ const nextConfig: NextConfig = {
   partialPrefetching: true,
   experimental: {
     agentUpgrade: 'security',
+    // A WebKincstár Történet export of several years is over the default 1 MB
+    serverActions: { bodySizeLimit: '10mb' },
   },
   redirects: async () => [{ source: '/', destination: '/dashboard', permanent: false }],
 };

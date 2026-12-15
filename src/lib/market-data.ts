@@ -113,7 +113,11 @@ export async function fetchFxSeries(base: string, quotes: string[], from: Date) 
     quotes: quotes.join(',').toUpperCase(),
     from: from.toISOString().slice(0, 10),
   });
-  const response = await fetch(`https://api.frankfurter.dev/v2/rates?${params}`);
+  // Frankfurter sometimes hangs for 20 s or more. Failing early lets the callers fall back to
+  // today's rates instead of holding up the page.
+  const response = await fetch(`https://api.frankfurter.dev/v2/rates?${params}`, {
+    signal: AbortSignal.timeout(5000),
+  });
   if (!response.ok) {
     throw new Error(`Frankfurter answered ${response.status} for ${base} to ${quotes.join(', ')}.`);
   }

@@ -1,18 +1,22 @@
 import 'server-only';
 
-import { max, min } from 'date-fns';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { max } from 'date-fns';
+import { and, eq } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
 
 import { decryptSecret } from '@/lib/crypto';
-import { fetchFlexStatement, FlexSecurity, FlexStatement, IbkrFlexError } from '@/lib/ibkr-flex';
-import { reducePortfolio } from '@/lib/investments/portfolio';
+import { fetchFlexStatement, FlexStatement, IbkrFlexError } from '@/lib/ibkr-flex';
 import { formatUtcDay } from '@/lib/utils/formatters';
-import { getAdminDb, schema } from '@/server/db';
+import { schema } from '@/server/db';
 
-import { getInvestmentEntries } from '../../investments/valuation';
+import {
+  getSecurityKey,
+  importBrokerEntries,
+  insertPriceMarks,
+  reconcilePositions,
+  upsertSecurities,
+} from './broker';
 import type { ProviderEntry } from '../providers';
-import { insertBalanceCorrection, linkTransactions } from '../sync';
 
 export interface IbkrCredentials {
   token: string;
@@ -26,64 +30,9 @@ const MAX_WINDOWS_PER_SYNC = 4;
 
 const addDays = (date: Date, days: number) => new Date(date.getTime() + days * 86_400_000);
 
-// The default categories of the rows that have no merchant to take one from. A renamed or deleted
-// category leaves its rows uncategorized. The migration categorize_ibkr_transactions matches these.
-const getCategoryName = (entry: { type: string; amount: number }) =>
-  ({
-    dividend: 'Other income',
-    interest: entry.amount > 0 ? 'Other income' : 'Fees',
-    broker_fee: 'Fees',
-    withholding_tax: 'Taxes',
-    transfer: 'Own transfers',
-  })[entry.type];
-
 /** One integration account per IBKR account and currency */
 export const getIbkrIdentificationHash = (accountId: string, currency: string) =>
   createHash('sha256').update(`${accountId}:${currency}`).digest('hex');
-
-const getSecurityKey = (security: Pick<FlexSecurity, 'symbol' | 'exchange'>) =>
-  `${security.symbol}:${security.exchange}`;
-
-/**
- * Saves the securities to the shared market data and returns their IDs by key. Each listing is
- * its own security, so a fund bought in USD and in GBP shows as two holdings, as at IBKR.
- */
-async function upsertSecurities(securities: FlexSecurity[]) {
-  const unique = [...new Map(securities.map((item) => [getSecurityKey(item), item])).values()];
-  if (!unique.length) return new Map<string, string>();
-  const { admin } = await getAdminDb();
-
-  // The update changes nothing, so the existing rows are returned too
-  const rows = await admin
-    .insert(schema.securities)
-    .values(unique)
-    .onConflictDoUpdate({
-      target: [schema.securities.symbol, schema.securities.exchange],
-      set: { symbol: sql`excluded.symbol` },
-    })
-    .returning();
-
-  return new Map(rows.map((row) => [getSecurityKey(row), row.id]));
-}
-
-/** Compares the positions from the subaccount's trades with IBKR's open positions */
-function findPositionMismatches(
-  local: { securityId: string; symbol: string; quantity: number }[],
-  ibkr: { securityId: string; symbol: string; quantity: number }[],
-) {
-  const quantities = new Map<string, { symbol: string; local: number; ibkr: number }>();
-  for (const item of local) {
-    quantities.set(item.securityId, { symbol: item.symbol, local: item.quantity, ibkr: 0 });
-  }
-  for (const item of ibkr) {
-    const entry = quantities.get(item.securityId) ?? { symbol: item.symbol, local: 0, ibkr: 0 };
-    quantities.set(item.securityId, { ...entry, ibkr: item.quantity });
-  }
-
-  return [...quantities.values()]
-    .filter((item) => Math.abs(item.local - item.ibkr) > 1e-6)
-    .map((item) => `${item.symbol} has ${item.local} here and ${item.ibkr} at IBKR`);
-}
 
 export const ibkrFlexProvider = {
   // A first sync takes up to 4 statements, and IBKR allows 10 requests a minute
@@ -166,21 +115,15 @@ export const ibkrFlexProvider = {
       ...ownEntries.flatMap((entry) => entry.trade?.security ?? []),
       ...positions.map((item) => item.security),
     ]);
-    if (positions.length) {
-      const { admin } = await getAdminDb();
-      await admin
-        .insert(schema.securityPrices)
-        .values(
-          positions.map((item) => ({
-            securityId: securityIds.get(getSecurityKey(item.security))!,
-            date: item.date,
-            close: item.markPrice,
-            currency: item.security.currency,
-            source: 'ibkr' as const,
-          })),
-        )
-        .onConflictDoNothing();
-    }
+    await insertPriceMarks(
+      positions.map((item) => ({
+        securityId: securityIds.get(getSecurityKey(item.security))!,
+        date: item.date,
+        close: item.markPrice,
+        currency: item.security.currency,
+      })),
+      'ibkr',
+    );
 
     return async (tx) => {
       const { subaccountId, userId } = account;
@@ -291,114 +234,38 @@ export const ibkrFlexProvider = {
         warnings.push(`Skipped ${unsupportedCount} IBKR rows of unsupported types.`);
       }
 
-      const refs = ownEntries.map((entry) => entry.externalRef);
-      const known = new Set(
-        (
-          await tx
-            .select({ externalRef: schema.transactions.externalRef })
-            .from(schema.transactions)
-            .where(
-              and(
-                eq(schema.transactions.subaccountId, subaccountId),
-                inArray(schema.transactions.externalRef, refs),
-              ),
-            )
-        ).map((row) => row.externalRef),
-      );
-      const imported = ownEntries.filter((entry) => !known.has(entry.externalRef));
-
-      const correctionAmount = await insertBalanceCorrection(tx, {
+      const { importedCount, correctionAmount } = await importBrokerEntries(tx, {
         subaccountId,
         userId,
-        target: latest.endingCash[account.currency] ?? 0,
-        pending: imported.reduce((sum, entry) => sum + entry.amount, 0),
-        date: imported.length ? min(imported.map((entry) => entry.date)) : new Date(),
-        description: 'Balance correction from IBKR sync',
+        entries: ownEntries,
+        securityIds,
+        cash: latest.endingCash[account.currency] ?? 0,
+        broker: 'IBKR',
       });
-
-      if (imported.length) {
-        const categories = await tx
-          .select({ id: schema.categories.id, name: schema.categories.name })
-          .from(schema.categories)
-          .where(eq(schema.categories.userId, userId));
-        const inserted = await tx
-          .insert(schema.transactions)
-          .values(
-            imported.map((entry) => ({
-              externalRef: entry.externalRef,
-              amount: entry.amount,
-              startedDate: entry.date,
-              completedDate: entry.date,
-              description: entry.description,
-              type: entry.type,
-              categoryId: categories.find((item) => item.name === getCategoryName(entry))?.id,
-              bankData:
-                entry.isin || entry.actionId
-                  ? { isin: entry.isin ?? undefined, actionId: entry.actionId }
-                  : null,
-              dataSource: 'integration' as const,
-              subaccountId,
-              userId,
-            })),
-          )
-          .onConflictDoNothing()
-          .returning({ id: schema.transactions.id, externalRef: schema.transactions.externalRef });
-
-        const tradeByRef = new Map(imported.map((entry) => [entry.externalRef, entry.trade]));
-        const trades = inserted.flatMap(({ id, externalRef }) => {
-          const trade = tradeByRef.get(externalRef!);
-          return trade
-            ? {
-                transactionId: id,
-                userId,
-                securityId: securityIds.get(getSecurityKey(trade.security))!,
-                quantity: trade.quantity,
-                price: trade.price,
-              }
-            : [];
-        });
-        if (trades.length) {
-          await tx.insert(schema.investmentTrades).values(trades);
-        }
-      }
 
       await tx
         .update(schema.integrationAccounts)
         .set({ syncedFrom: formatUtcDay(syncedFrom!) })
         .where(eq(schema.integrationAccounts.id, account.id));
-      await linkTransactions(tx, userId);
 
       if (isComplete) {
-        const local = reducePortfolio(await getInvestmentEntries(tx, subaccountId));
-        const symbols = new Map(
-          (
-            await tx
-              .select({ id: schema.securities.id, symbol: schema.securities.symbol })
-              .from(schema.securities)
-              .where(
-                inArray(
-                  schema.securities.id,
-                  local.map((item) => item.securityId),
-                ),
-              )
-          ).map((row) => [row.id, row.symbol]),
-        );
-
-        const mismatches = findPositionMismatches(
-          local.map((item) => ({ ...item, symbol: symbols.get(item.securityId)! })),
+        const warning = await reconcilePositions(
+          tx,
+          subaccountId,
           positions.map((item) => ({
             securityId: securityIds.get(getSecurityKey(item.security))!,
             symbol: item.security.symbol,
             quantity: item.quantity,
           })),
+          'IBKR',
         );
-        if (mismatches.length) {
-          warnings.push(`Reconciliation: ${mismatches.join('; ')}.`);
+        if (warning) {
+          warnings.push(warning);
         }
       }
 
       return {
-        importedCount: imported.length,
+        importedCount,
         correctionAmount,
         warning: warnings.join(' ') || null,
       };

@@ -3,6 +3,7 @@ import type { DbTx, schema } from '@/server/db';
 
 import { enableBankingProvider } from './providers/enable-banking';
 import { ibkrFlexProvider } from './providers/ibkr-flex';
+import { kincstarProvider } from './providers/kincstar';
 
 export type IntegrationProvider = (typeof schema.integrations.provider.enumValues)[number];
 
@@ -30,4 +31,5 @@ export interface ProviderEntry {
 export const integrationProviders = {
   enable_banking: enableBankingProvider,
   ibkr_flex: ibkrFlexProvider,
+  kincstar: kincstarProvider,
 } satisfies Record<IntegrationProvider, ProviderEntry>;

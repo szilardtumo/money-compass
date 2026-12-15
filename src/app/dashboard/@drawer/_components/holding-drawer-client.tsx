@@ -5,7 +5,7 @@ import { useId } from 'react';
 import { Area, CartesianGrid, ComposedChart, Line, Tooltip, XAxis, YAxis } from 'recharts';
 
 import { ChartContainer, ChartTooltipContent } from '@/components/ui/chart';
-import { formatCurrency } from '@/lib/utils/formatters';
+import { formatPrice } from '@/lib/utils/formatters';
 import { HoldingDetail } from '@/server/api/investments/overview';
 
 const COLOR = 'var(--chart-1)';
@@ -33,8 +33,6 @@ export function PriceChart({ holding }: { holding: HoldingDetail }) {
     points.set(trade.date, point);
   }
   const data = [...points.values()].toSorted((a, b) => a.date.localeCompare(b.date));
-  const formatPrice = (value: unknown, digits?: number) =>
-    formatCurrency(value as number, holding.priceCurrency, { maximumFractionDigits: digits });
 
   return (
     <ChartContainer className="h-56 py-2">
@@ -57,7 +55,12 @@ export function PriceChart({ holding }: { holding: HoldingDetail }) {
         />
         <YAxis
           domain={['auto', 'auto']}
-          tickFormatter={(value) => formatPrice(value, 0)}
+          // A bond's price moves by hundredths of a percent
+          tickFormatter={(value) =>
+            formatPrice(value, holding.priceCurrency, holding.kind, {
+              maximumFractionDigits: holding.kind === 'bond' ? 2 : 0,
+            })
+          }
           tickLine={false}
           axisLine={false}
           width={64}
@@ -70,7 +73,9 @@ export function PriceChart({ holding }: { holding: HoldingDetail }) {
               {...props}
               payload={props.payload?.filter((item) => item.value !== null)}
               labelFormatter={(date) => format(parseISO(String(date)), 'd MMM yyyy')}
-              valueFormatter={(value) => formatPrice(value)}
+              valueFormatter={(value) =>
+                formatPrice(value as number, holding.priceCurrency, holding.kind)
+              }
             />
           )}
         />

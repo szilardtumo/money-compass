@@ -24,7 +24,11 @@ export async function GET(request: NextRequest) {
 
   const transaction = db.admin.transaction.bind(db.admin);
   const activeAccounts = accounts.filter(
-    ({ integration }) => !integration.revokedAt && !isPast(integration.expiresAt),
+    ({ integration }) =>
+      !integration.revokedAt &&
+      !isPast(integration.expiresAt) &&
+      // The Kincstár accounts update only by importing files
+      integration.provider !== 'kincstar',
   );
   const results = await Promise.allSettled(
     activeAccounts.map((account) => syncAccount(account, transaction, 'cron')),

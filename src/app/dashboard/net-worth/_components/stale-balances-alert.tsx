@@ -36,9 +36,10 @@ export async function StaleBalancesAlert() {
         : [];
     }),
   );
-  // A security held in two subaccounts is listed once
-  const stalePrices = uniqueBy(holdings, (holding) => holding.securityId).filter((holding) =>
-    isPriceStale(holding.lastPriceDate, now),
+  // A security held in two subaccounts is listed once. The bonds are state securities priced by
+  // the Kincstár imports, so their subaccount shows up above when an import is overdue.
+  const stalePrices = uniqueBy(holdings, (holding) => holding.securityId).filter(
+    (holding) => holding.kind !== 'bond' && isPriceStale(holding.lastPriceDate, now),
   );
   if (!stale.length && !stalePrices.length) {
     return null;

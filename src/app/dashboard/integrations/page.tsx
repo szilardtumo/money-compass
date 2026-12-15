@@ -15,6 +15,7 @@ import { apiQueries } from '@/server/api/queries';
 
 import { AddIntegrationDialog } from './_components/add-integration-dialog';
 import { ConnectIbkrDialog } from './_components/connect-ibkr-dialog';
+import { ImportKincstarDialog } from './_components/import-kincstar-dialog';
 import { IntegrationCard } from './_components/integration-card';
 import { IntegrationErrorToaster } from './_components/integration-error-toaster';
 
@@ -38,6 +39,11 @@ export default async function IntegrationsPage() {
     <>
       <PageHeaderSlotContent>
         <PageHeaderTitle>Integrations</PageHeaderTitle>
+        <ImportKincstarDialog>
+          <Button variant="outline" icon={PlusIcon}>
+            Connect Államkincstár
+          </Button>
+        </ImportKincstarDialog>
         <ConnectIbkrDialog>
           <Button variant="outline" icon={PlusIcon}>
             Connect IBKR
@@ -75,7 +81,8 @@ export default async function IntegrationsPage() {
           <LandmarkIcon className="size-10 text-muted-foreground" />
           <PlaceholderAreaTitle>No integrations.</PlaceholderAreaTitle>
           <PlaceholderAreaDescription>
-            Connect a bank or IBKR to sync the transactions of your accounts.
+            Connect a bank or IBKR, or connect Államkincstár, to sync the transactions of your
+            accounts.
           </PlaceholderAreaDescription>
         </PlaceholderArea>
       )}

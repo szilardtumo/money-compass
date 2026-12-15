@@ -93,16 +93,18 @@ export function IntegrationAccountActions({
     <div className="flex justify-end gap-2">
       {linkedLabel ? (
         <>
-          <Button
-            variant="outline"
-            size="sm"
-            icon={RefreshCwIcon}
-            isLoading={isSyncPending}
-            disabled={!canSync || isSyncPending}
-            onClick={() => sync(integrationAccountId)}
-          >
-            Sync
-          </Button>
+          {provider !== 'kincstar' && (
+            <Button
+              variant="outline"
+              size="sm"
+              icon={RefreshCwIcon}
+              isLoading={isSyncPending}
+              disabled={!canSync || isSyncPending}
+              onClick={() => sync(integrationAccountId)}
+            >
+              Sync
+            </Button>
+          )}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button variant="ghost" size="icon" icon={EllipsisIcon} className="size-8">
@@ -133,7 +135,9 @@ export function IntegrationAccountActions({
             <DialogDescription>
               {provider === 'ibkr_flex'
                 ? `Syncing imports the IBKR account's ${currency.toUpperCase()} history back to the account's opening, and a correction transaction sets the subaccount's cash to IBKR's.`
-                : "Syncing imports the bank account's booked transactions into the subaccount, starting today. Older transactions aren't imported: a correction transaction sets the subaccount's balance to the bank's balance instead."}
+                : provider === 'kincstar'
+                  ? "Importing adds the WebKincstár history to the subaccount, and a correction transaction sets the subaccount's cash to the Kincstár's."
+                  : "Syncing imports the bank account's booked transactions into the subaccount, starting today. Older transactions aren't imported: a correction transaction sets the subaccount's balance to the bank's balance instead."}
               {linkedLabel &&
                 ` The transactions already synced stay in ${linkedLabel}, which stops syncing.`}
             </DialogDescription>
@@ -155,9 +159,9 @@ export function IntegrationAccountActions({
               .
             </p>
           )}
-          {provider === 'ibkr_flex' && !!selected?.corrections && (
+          {provider !== 'enable_banking' && !!selected?.corrections && (
             <p className="text-sm text-destructive">
-              {`Saving deletes the ${selected.corrections} balance correction${selected.corrections === 1 ? '' : 's'} of ${selected.label}, because the IBKR history replaces them.`}
+              {`Saving deletes the ${selected.corrections} balance correction${selected.corrections === 1 ? '' : 's'} of ${selected.label}, because the ${provider === 'kincstar' ? 'Kincstár' : 'IBKR'} history replaces them.`}
             </p>
           )}
           <DialogFooter>

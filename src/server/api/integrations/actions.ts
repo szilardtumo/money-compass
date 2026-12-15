@@ -16,13 +16,15 @@ import * as enableBanking from '@/lib/enable-banking';
 import { fetchFlexStatement, IbkrFlexError } from '@/lib/ibkr-flex';
 import {
   connectIbkrSchema,
+  importKincstarSchema,
   setIntegrationAccountLinkSchema,
   startIntegrationAuthSchema,
 } from '@/lib/validation/integrations';
-import { schema } from '@/server/db';
+import { DbTx, schema } from '@/server/db';
 
 import { AUTH_COOKIE, CALLBACK_PATH } from './auth';
 import { IbkrCredentials, getIbkrIdentificationHash } from './providers/ibkr-flex';
+import { importKincstarAccount } from './providers/kincstar';
 import { getInstitutions } from './queries';
 import { syncAccount } from './sync';
 import { getCurrencies } from '../currencies/queries';
@@ -126,54 +128,160 @@ export const connectIbkr = authenticatedActionClient
   });
 
 /**
- * Creates one investment account for the integration, with a subaccount per unlinked IBKR account
- * and currency, and links them. When a subaccount is already linked, the new ones join its account.
+ * Creates one investment account for the integration, with a subaccount per unlinked account and
+ * currency, and links them. When a subaccount is already linked, the new ones join its account.
+ *
+ * @returns The number of accounts linked
  */
+async function createInvestmentSubaccounts(
+  tx: DbTx,
+  integrationId: string,
+  accountName: string,
+  onlyIds?: string[],
+) {
+  const integrationAccounts = await tx
+    .select({
+      ...getTableColumns(schema.integrationAccounts),
+      accountId: schema.subaccounts.accountId,
+    })
+    .from(schema.integrationAccounts)
+    .leftJoin(
+      schema.subaccounts,
+      eq(schema.subaccounts.id, schema.integrationAccounts.subaccountId),
+    )
+    .where(eq(schema.integrationAccounts.integrationId, integrationId));
+  const unlinked = integrationAccounts.filter(
+    (account) => !account.subaccountId && (!onlyIds || onlyIds.includes(account.id)),
+  );
+  if (!unlinked.length) {
+    return 0;
+  }
+
+  const accountId =
+    integrationAccounts.find((item) => item.accountId)?.accountId ??
+    (
+      await tx
+        .insert(schema.accounts)
+        .values({ name: accountName, category: 'investment' })
+        .returning({ id: schema.accounts.id })
+    )[0].id;
+  for (const item of unlinked) {
+    const [subaccount] = await tx
+      .insert(schema.subaccounts)
+      .values({
+        accountId,
+        name: `${item.externalId} ${item.currency.toUpperCase()}`,
+        currency: item.currency,
+      })
+      .returning({ id: schema.subaccounts.id });
+    await tx
+      .update(schema.integrationAccounts)
+      .set({ subaccountId: subaccount.id, linkedAt: new Date(), syncedFrom: null })
+      .where(eq(schema.integrationAccounts.id, item.id));
+  }
+  return unlinked.length;
+}
+
 export const createInvestmentAccounts = authenticatedActionClient
   .inputSchema(z.uuid())
   .action(async ({ parsedInput: integrationId, ctx }) => {
     await ctx.db.rls(async (tx) => {
-      const integrationAccounts = await tx
-        .select({
-          ...getTableColumns(schema.integrationAccounts),
-          accountId: schema.subaccounts.accountId,
-        })
-        .from(schema.integrationAccounts)
-        .leftJoin(
-          schema.subaccounts,
-          eq(schema.subaccounts.id, schema.integrationAccounts.subaccountId),
-        )
-        .where(eq(schema.integrationAccounts.integrationId, integrationId));
-      const unlinked = integrationAccounts.filter((account) => !account.subaccountId);
-      if (!unlinked.length) {
+      if (!(await createInvestmentSubaccounts(tx, integrationId, 'Interactive Brokers'))) {
         throw new UserError('Every IBKR account and currency is already linked.');
-      }
-
-      const accountId =
-        integrationAccounts.find((item) => item.accountId)?.accountId ??
-        (
-          await tx
-            .insert(schema.accounts)
-            .values({ name: 'Interactive Brokers', category: 'investment' })
-            .returning({ id: schema.accounts.id })
-        )[0].id;
-      for (const item of unlinked) {
-        const [subaccount] = await tx
-          .insert(schema.subaccounts)
-          .values({
-            accountId,
-            name: `${item.externalId} ${item.currency.toUpperCase()}`,
-            currency: item.currency,
-          })
-          .returning({ id: schema.subaccounts.id });
-        await tx
-          .update(schema.integrationAccounts)
-          .set({ subaccountId: subaccount.id, linkedAt: new Date(), syncedFrom: null })
-          .where(eq(schema.integrationAccounts.id, item.id));
       }
     });
 
     revalidatePath('/dashboard', 'layout');
+  });
+
+/**
+ * Imports WebKincstár's Portfólió and Történet exports into the connection of their WebKincstár
+ * login, which the first import creates. A new account of the login is linked to a new subaccount
+ * of a "Magyar Államkincstár" investment account. Every import is logged as a sync of its account.
+ */
+export const importKincstar = authenticatedActionClient
+  .inputSchema(importKincstarSchema)
+  .action(async ({ parsedInput: { files, integrationId }, ctx }) => {
+    // SheetJS is large, and only this action needs it
+    const { parseKincstarExports } = await import('@/lib/kincstar-export');
+    const { clientId, accounts: exports } = parseKincstarExports(
+      await Promise.all(
+        files.map(async (file) => ({ name: file.name, data: await file.arrayBuffer() })),
+      ),
+    );
+
+    // Two users may import the same login, and the external IDs are unique across users
+    const externalId = `kincstar_${ctx.userId}_${clientId}`;
+
+    const accounts = await ctx.db.rls(async (tx) => {
+      if (integrationId) {
+        const [chosen] = await tx
+          .select({ externalId: schema.integrations.externalId })
+          .from(schema.integrations)
+          .where(eq(schema.integrations.id, integrationId));
+        if (chosen?.externalId !== externalId) {
+          throw new UserError(
+            'These exports are from another WebKincstár login. Use Connect Államkincstár to add it.',
+          );
+        }
+      }
+      const [integration] = await tx
+        .insert(schema.integrations)
+        .values({
+          provider: 'kincstar',
+          externalId,
+          institutionName: 'Magyar Államkincstár',
+          institutionCountry: 'HU',
+          institutionLogoUrl: '',
+          // The imports don't expire
+          expiresAt: new Date('9999-12-31'),
+        })
+        .onConflictDoUpdate({
+          target: schema.integrations.externalId,
+          set: { revokedAt: null },
+        })
+        .returning({ id: schema.integrations.id });
+      const added = await tx
+        .insert(schema.integrationAccounts)
+        .values(
+          exports.map((item) => ({
+            integrationId: integration.id,
+            externalId: item.accountNumber,
+            identificationHash: item.accountNumber,
+            name: item.name,
+            currency: 'huf',
+          })),
+        )
+        .onConflictDoNothing()
+        .returning({ id: schema.integrationAccounts.id });
+      // Only the new accounts, so an account the user unlinked stays unlinked
+      await createInvestmentSubaccounts(
+        tx,
+        integration.id,
+        'Magyar Államkincstár',
+        added.map((item) => item.id),
+      );
+
+      return tx.query.integrationAccounts.findMany({
+        where: eq(schema.integrationAccounts.integrationId, integration.id),
+        with: { integration: true },
+      });
+    });
+
+    try {
+      for (const item of exports) {
+        const account = accounts.find((row) => row.externalId === item.accountNumber)!;
+        // The user unlinked it
+        if (!account.subaccountId) {
+          continue;
+        }
+        await syncAccount(account, ctx.db.rls, 'manual', (linked) =>
+          importKincstarAccount(linked, item),
+        );
+      }
+    } finally {
+      revalidatePath('/dashboard', 'layout');
+    }
   });
 
 export const deleteIntegration = authenticatedActionClient
@@ -197,8 +305,8 @@ export const deleteIntegration = authenticatedActionClient
 /**
  * Links a bank account to a subaccount with the same currency, or unlinks it.
  * A subaccount can only be linked to one bank account, so it's unlinked from the previous one.
- * Linking an IBKR account deletes the subaccount's corrections, because the IBKR history replaces
- * them, and the next sync imports the history again.
+ * Linking a broker account deletes the subaccount's corrections, because the broker's history
+ * replaces them, and the next sync imports the history again.
  */
 export const setIntegrationAccountLink = authenticatedActionClient
   .inputSchema(setIntegrationAccountLinkSchema)
@@ -226,7 +334,7 @@ export const setIntegrationAccountLink = authenticatedActionClient
           .set({ subaccountId: null, linkedAt: null })
           .where(eq(schema.integrationAccounts.subaccountId, subaccountId));
 
-        if (account.integration.provider === 'ibkr_flex') {
+        if (account.integration.provider !== 'enable_banking') {
           await tx
             .delete(schema.transactions)
             .where(

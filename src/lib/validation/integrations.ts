@@ -18,3 +18,9 @@ export const connectIbkrSchema = z.object({
   queryId: z.string().trim().regex(/^\d+$/, 'The query ID is a number.'),
   expiresAt: z.date('The expiry date is required.').refine(isFuture, 'The token already expired.'),
 });
+
+export const importKincstarSchema = z.object({
+  files: z.array(z.file()),
+  /** The connection to import into, or none to connect the exports' login */
+  integrationId: z.uuid().optional(),
+});

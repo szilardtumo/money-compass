@@ -14,7 +14,7 @@ export const integrations = pgTable(
       .notNull()
       .default(authUidDefault)
       .references(() => authUsers.id, { onDelete: 'cascade' }),
-    provider: text({ enum: ['enable_banking', 'ibkr_flex'] }).notNull(),
+    provider: text({ enum: ['enable_banking', 'ibkr_flex', 'kincstar'] }).notNull(),
     externalId: text().notNull().unique(),
     institutionName: text().notNull(),
     institutionCountry: text().notNull(),

@@ -1,5 +1,8 @@
 'use client';
 
+import { min } from 'date-fns';
+import { UploadIcon } from 'lucide-react';
+
 import {
   AlertDialog,
   AlertDialogAction,
@@ -17,6 +20,7 @@ import { Integration } from '@/lib/types/integrations.types';
 import { apiActions } from '@/server/api/actions';
 
 import { ConnectIbkrDialog } from './connect-ibkr-dialog';
+import { ImportKincstarDialog } from './import-kincstar-dialog';
 
 interface IntegrationCardActionsProps {
   integration: Integration;
@@ -54,8 +58,22 @@ export function IntegrationCardActions({ integration }: IntegrationCardActionsPr
     }),
   });
 
+  // A linked account without syncedFrom doesn't have its history yet
+  const linked = integration.accounts.filter((account) => account.subaccountId);
+  const lastImportedAt =
+    linked.length && linked.every((account) => account.syncedFrom)
+      ? min(linked.map((account) => account.lastSyncedAt!))
+      : null;
+
   return (
     <div className="w-full flex gap-4">
+      {integration.provider === 'kincstar' && (
+        <ImportKincstarDialog integrationId={integration.id} lastImportedAt={lastImportedAt}>
+          <Button variant="outline" icon={UploadIcon}>
+            Import
+          </Button>
+        </ImportKincstarDialog>
+      )}
       {integration.provider === 'ibkr_flex' &&
         integration.accounts.some((account) => !account.subaccountId) && (
           <Button

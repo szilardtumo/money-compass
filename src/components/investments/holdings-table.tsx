@@ -8,7 +8,7 @@ import { useNavigate } from '@/components/navigation-progress';
 import { Badge } from '@/components/ui/badge';
 import { DataTable, useDataTable, type DataTableFeatures } from '@/components/ui/data-table';
 import { TrendLine } from '@/components/ui/trend-line';
-import { formatCurrency, formatPercent, getChangeColor } from '@/lib/utils/formatters';
+import { formatCurrency, formatPercent, formatPrice, getChangeColor } from '@/lib/utils/formatters';
 import { Holding } from '@/server/api/investments/overview';
 
 const columnHelper = createColumnHelper<DataTableFeatures, Holding>();
@@ -34,9 +34,12 @@ export function HoldingsTable({ holdings, mainCurrency }: HoldingsTableProps) {
           <div className="min-w-32">
             <div className="flex items-center gap-2 font-medium">
               {holding.symbol}
-              {holding.isUnpriced && <Badge variant="outline">Last IBKR price</Badge>}
+              {holding.isUnpriced && <Badge variant="outline">Last broker price</Badge>}
             </div>
             <div className="max-w-44 truncate text-xs text-muted-foreground">{holding.name}</div>
+            {holding.coupon && (
+              <div className="text-xs text-muted-foreground">{holding.coupon}</div>
+            )}
           </div>
         ),
       }),
@@ -52,28 +55,17 @@ export function HoldingsTable({ holdings, mainCurrency }: HoldingsTableProps) {
           </div>
         ),
       }),
-      columnHelper.accessor('quantity', {
-        header: 'Quantity',
-        meta: { align: 'right' },
-        cell: ({ getValue }) => getValue().toLocaleString('en-US', { maximumFractionDigits: 4 }),
-      }),
-      columnHelper.accessor('lastPrice', {
-        header: 'Price',
-        meta: { align: 'right' },
-        cell: ({ row: { original: holding } }) => (
-          <div className="whitespace-nowrap">
-            {formatCurrency(holding.lastPrice, holding.priceCurrency)}
-            <div className="text-xs text-muted-foreground">
-              Avg. cost {formatCurrency(holding.averageCost, holding.currency)}
-            </div>
-          </div>
-        ),
-      }),
       columnHelper.accessor('value', {
         header: 'Value',
         meta: { align: 'right' },
-        cell: ({ getValue }) => (
-          <span className="font-medium whitespace-nowrap">{format(getValue())}</span>
+        cell: ({ row: { original: holding } }) => (
+          <div className="whitespace-nowrap">
+            <span className="font-medium">{format(holding.value)}</span>
+            <div className="text-xs text-muted-foreground">
+              {holding.quantity.toLocaleString('en-US', { maximumFractionDigits: 4 })} ×{' '}
+              {formatPrice(holding.lastPrice, holding.priceCurrency, holding.kind)}
+            </div>
+          </div>
         ),
       }),
       columnHelper.accessor((holding) => (total ? holding.value / total : 0), {

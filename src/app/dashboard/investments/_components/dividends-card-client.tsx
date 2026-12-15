@@ -20,7 +20,7 @@ export function DividendsCardClient({ dividends, mainCurrency }: DividendsCardCl
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Dividends</CardTitle>
+        <CardTitle>Dividends and coupons</CardTitle>
         <CardDescription>After withholding tax</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">

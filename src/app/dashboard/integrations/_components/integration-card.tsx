@@ -78,9 +78,11 @@ export function IntegrationCard({
           <div className="flex flex-col gap-1.5">
             <CardTitle>{integration.institutionName}</CardTitle>
             <CardDescription>
-              {integration.status === 'revoked'
-                ? 'Access revoked by the bank'
-                : `Access ${integration.status === 'expired' ? 'expired' : 'expires'} on ${formatDate(integration.expiresAt)}`}
+              {integration.provider === 'kincstar'
+                ? 'Updated by importing WebKincstár exports'
+                : integration.status === 'revoked'
+                  ? 'Access revoked by the bank'
+                  : `Access ${integration.status === 'expired' ? 'expired' : 'expires'} on ${formatDate(integration.expiresAt)}`}
             </CardDescription>
           </div>
         </div>

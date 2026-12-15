@@ -1,7 +1,7 @@
 import 'server-only';
 
 import { subDays } from 'date-fns';
-import { and, desc, eq, inArray, sql, sum } from 'drizzle-orm';
+import { and, desc, eq, inArray, or, sql, sum } from 'drizzle-orm';
 
 import { createApiContext, createApiQuery } from '@/lib/api';
 import { reducePortfolio } from '@/lib/investments/portfolio';
@@ -14,6 +14,7 @@ import { schema } from '@/server/db';
 import {
   BrokerSubaccount,
   DividendPayment,
+  describeCoupon,
   DividendSummary,
   groupDividends,
   Holding,
@@ -70,6 +71,7 @@ const getBrokerSubaccounts = createApiQuery<void, BrokerSubaccount[]>(async () =
 export const getHoldings = createApiQuery<void, Holding[]>(async () => {
   'use cache: private';
   const { db } = await createApiContext();
+  const paymentsPromise = getDividendPayments();
   const [subaccounts, { mapper, convert }] = await Promise.all([
     getBrokerSubaccounts(),
     getMainCurrencyWithConverter(),
@@ -107,6 +109,7 @@ export const getHoldings = createApiQuery<void, Holding[]>(async () => {
               (total, entry) => total + (entry.type === 'buy' ? -entry.amount : 0),
               0,
             ),
+            subaccountIds: [subaccount.id],
             subaccount,
           };
         })
@@ -132,6 +135,7 @@ export const getHoldings = createApiQuery<void, Holding[]>(async () => {
       startQuantity: total.startQuantity + position.startQuantity,
       yearFlow: total.yearFlow + position.yearFlow,
       yearBought: total.yearBought + position.yearBought,
+      subaccountIds: [...total.subaccountIds, ...position.subaccountIds],
     })),
   );
   const securityIds = [...new Set(positions.map((position) => position.securityId))];
@@ -140,13 +144,16 @@ export const getHoldings = createApiQuery<void, Holding[]>(async () => {
   }
 
   const s = schema.securities;
-  const [securities, closes] = await db.rls((tx) =>
-    Promise.all([
-      tx.select().from(s).where(inArray(s.id, securityIds)),
-      // With the last close of last year, which the year's gain starts from
-      selectCloses(tx, securityIds, formatUtcDay(subDays(new Date(yearStart), 10))),
-    ]),
-  );
+  const [[securities, closes], payments] = await Promise.all([
+    db.rls((tx) =>
+      Promise.all([
+        tx.select().from(s).where(inArray(s.id, securityIds)),
+        // With the last close of last year, which the year's gain starts from
+        selectCloses(tx, securityIds, formatUtcDay(subDays(new Date(yearStart), 10))),
+      ]),
+    ),
+    paymentsPromise,
+  ]);
   const securitiesById = new Map(securities.map((security) => [security.id, security]));
   const closesBySecurity = groupBy(closes, (item) => item.securityId);
 
@@ -162,6 +169,14 @@ export const getHoldings = createApiQuery<void, Holding[]>(async () => {
     const priceCurrency = allCloses.at(-1)?.currency ?? subaccount.currency;
     const inMain = (amount: number) => toMainCurrency({ amount, currency: priceCurrency }, mapper);
     const value = inMain(quantity * lastPrice);
+    const ownPayments = payments.filter(
+      (payment) =>
+        position.subaccountIds.includes(payment.subaccountId) && isPaymentOf(payment, security),
+    );
+    const yearIncome = sumBy(
+      ownPayments.filter((payment) => formatUtcDay(payment.date) >= yearStart),
+      (payment) => payment.amount,
+    );
     const startValue = convert(
       {
         amount: position.startQuantity * (startClose?.close ?? yearCloses[0]?.close ?? lastPrice),
@@ -185,7 +200,8 @@ export const getHoldings = createApiQuery<void, Holding[]>(async () => {
       priceCurrency,
       value,
       unrealizedGain: value - mainCostBasis,
-      yearGain: value - startValue + position.yearFlow,
+      coupon: describeCoupon(security.name, ownPayments),
+      yearGain: value - startValue + position.yearFlow + yearIncome,
       yearInvested: startValue + position.yearBought,
       dayChange: last === undefined ? 0 : inMain(quantity * (last - previous)),
       closes: [...(startClose ? [startClose] : []), ...yearCloses].map((item) => item.close),
@@ -343,7 +359,7 @@ export const getMarketGains = createApiQuery<void, Record<string, MarketGain>>(a
 });
 
 /**
- * Returns the dividends and withholding taxes of the broker accounts.
+ * Returns the dividends, withholding taxes and bond coupons of the broker accounts.
  */
 const getDividendPayments = createApiQuery<void, DividendPayment[]>(async () => {
   'use cache: private';
@@ -366,12 +382,18 @@ const getDividendPayments = createApiQuery<void, DividendPayment[]>(async () => 
         date: t.startedDate,
         amount: t.amount,
         isin: sql<string | null>`${t.bankData}->>'isin'`,
+        securityId: sql<string | null>`${t.bankData}->>'securityId'`,
+        couponRate: sql<number | null>`(${t.bankData}->>'couponRate')::float`,
       })
       .from(t)
       .where(
         and(
           inArray(t.subaccountId, [...currencies.keys()]),
-          inArray(t.type, ['dividend', 'withholding_tax']),
+          or(
+            inArray(t.type, ['dividend', 'withholding_tax']),
+            // A coupon, unlike the interest on the cash
+            and(eq(t.type, 'interest'), sql`${t.bankData}->>'securityId' is not null`),
+          ),
         ),
       ),
   );
@@ -453,6 +475,7 @@ export const getHoldingDetail = createApiQuery<string, HoldingDetail | null>(
     const held = holdings.filter((holding) => holding.securityId === securityId);
     const quantity = sumBy(held, (holding) => holding.quantity);
     const dividends = payments.filter((payment) => isPaymentOf(payment, security));
+    const income = sumBy(dividends, (payment) => payment.amount);
     const subaccountIds = [...new Set([...trades, ...dividends].map((item) => item.subaccountId))];
     const firstTrade = formatUtcDay(trades[0].startedDate);
 
@@ -460,6 +483,7 @@ export const getHoldingDetail = createApiQuery<string, HoldingDetail | null>(
       securityId,
       symbol: security.symbol,
       name: security.name,
+      kind: security.kind,
       isUnpriced: security.priceStatus === 'unpriced',
       accountNames: [
         ...new Set(
@@ -475,8 +499,21 @@ export const getHoldingDetail = createApiQuery<string, HoldingDetail | null>(
         : null,
       value: sumBy(held, (holding) => holding.value),
       unrealizedGain: sumBy(held, (holding) => holding.unrealizedGain),
-      realizedGain: sumBy(positions, (position) => position.realizedGain),
-      dividends: sumBy(dividends, (payment) => payment.amount),
+      realizedGain: sumBy(positions, (position) => position.realizedGain) + income,
+      dividends: income,
+      coupon: describeCoupon(security.name, dividends),
+      bought: sumBy(trades, (entry) =>
+        entry.type === 'buy'
+          ? -convert(
+              {
+                amount: entry.amount,
+                currency: subaccounts.find((subaccount) => subaccount.id === entry.subaccountId)!
+                  .currency,
+              },
+              entry.startedDate,
+            )
+          : 0,
+      ),
       prices: prices
         .filter((price) => price.date >= firstTrade)
         .map(({ date, close }) => ({ date, close })),
