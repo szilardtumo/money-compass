@@ -4,7 +4,7 @@ import { CashFlow, xirr } from '@/lib/investments/xirr';
 import { CurrencyMapper, DayConverter } from '@/lib/types/currencies.types';
 import { InvestmentEntry } from '@/lib/types/investments.types';
 import { toMainCurrency } from '@/lib/utils/currencies';
-import { formatUtcDay } from '@/lib/utils/formatters';
+import { formatPercent, formatUtcDay } from '@/lib/utils/formatters';
 import { groupBy } from '@/lib/utils/group-by';
 import { getLastDay } from '@/lib/utils/periods';
 import { sumBy } from '@/lib/utils/sum-by';
@@ -34,7 +34,7 @@ export interface Holding {
   accountName: string;
   /** The subaccount's currency, which paid for the shares */
   currency: string;
-  /** Valued at IBKR's prices, as the price source doesn't know the security */
+  /** Valued at the broker's prices, as the price source doesn't know the security */
   isUnpriced: boolean;
   quantity: number;
   /** Per share, in the subaccount's currency */
@@ -45,7 +45,9 @@ export interface Holding {
   value: number;
   /** Since bought, against the average cost */
   unrealizedGain: number;
-  /** This year: the change in value minus this year's buys plus its sells */
+  /** Like "Fixed, 7% a year, paid quarterly" for a Kincstár bond */
+  coupon: string | null;
+  /** This year: the change in value minus this year's buys plus its sells and income */
   yearGain: number;
   /** The value at the start of the year plus this year's buys, which `yearGain` compares with */
   yearInvested: number;
@@ -262,6 +264,7 @@ export interface HoldingDetail {
   securityId: string;
   symbol: string;
   name: string;
+  kind: Holding['kind'];
   isUnpriced: boolean;
   accountNames: string[];
   /** The subaccount's currency, which paid for the shares */
@@ -272,9 +275,13 @@ export interface HoldingDetail {
   /** In the main currency, like the gains and the dividends */
   value: number;
   unrealizedGain: number;
+  /** With the dividends */
   realizedGain: number;
-  /** After withholding tax */
+  /** Or a bond's coupons, after withholding tax */
   dividends: number;
+  /** What its buys cost, the base of the net gain's percentage */
+  bought: number;
+  coupon: string | null;
   /** The daily closes from the first trade on, in `priceCurrency` */
   prices: { date: string; close: number }[];
   priceCurrency: string;
@@ -285,7 +292,7 @@ export interface HoldingDetail {
   transactionIds: string[];
 }
 
-/** A dividend or its withholding tax, in the main currency */
+/** A dividend, its withholding tax or a bond's coupon, in the main currency */
 export interface DividendPayment {
   transactionId: string;
   subaccountId: string;
@@ -293,6 +300,10 @@ export interface DividendPayment {
   amount: number;
   /** Of the security the payment is about, from the broker */
   isin: string | null;
+  /** Of the security the import linked the payment to, like a Kincstár coupon's bond */
+  securityId: string | null;
+  /** A Kincstár coupon's rate for its period */
+  couponRate: number | null;
 }
 
 export interface SecurityName {
@@ -313,8 +324,49 @@ export interface DividendSummary {
 }
 
 /** IBKR starts a dividend's description with the security, like "AAPL(US0378331005) CASH DIVIDEND" */
-export const isPaymentOf = (payment: DividendPayment, security: Pick<SecurityName, 'isin'>) =>
-  !!payment.isin && payment.isin === security.isin;
+export const isPaymentOf = (
+  payment: DividendPayment,
+  security: Pick<SecurityName, 'id' | 'isin'>,
+) => payment.securityId === security.id || (!!payment.isin && payment.isin === security.isin);
+
+/**
+ * A Kincstár bond's coupon, like "Fixed, 7% a year, paid quarterly", or null for other securities.
+ * The type comes from the series name. The latest coupon gives the rate, and its gap to the one
+ * before gives how many coupons a year pay it, so a first, longer period doesn't skew it.
+ */
+export function describeCoupon(name: string, payments: DividendPayment[]) {
+  const type = (
+    [
+      ['Diszkont ', 'Discount, no coupon'],
+      ['Fix ', 'Fixed'],
+      ['Bónusz ', 'Variable'],
+      ['Prémium ', 'Inflation-linked'],
+      ['Magyar Állampapír Plusz', 'Step-up'],
+    ] as const
+  ).find(([prefix]) => name.startsWith(prefix))?.[1];
+  const coupons = payments
+    .filter((payment) => payment.couponRate)
+    .toSorted((a, b) => a.date.getTime() - b.date.getTime());
+  const last = coupons.at(-1);
+  if (!last) {
+    return type ?? null;
+  }
+  // Skips the coupons of the same day, which another account holding the series gets
+  const previous = coupons.findLast((coupon) => coupon.date < last.date);
+  const perYear = previous && Math.round(365 / differenceInDays(last.date, previous.date));
+  const frequency =
+    perYear &&
+    {
+      1: 'yearly',
+      2: 'half-yearly',
+      4: 'quarterly',
+      12: 'monthly',
+    }[perYear];
+  const rate = perYear
+    ? `${formatPercent(last.couponRate! * perYear)} a year, paid ${frequency ?? `${perYear} times a year`}`
+    : `last coupon ${formatPercent(last.couponRate!)}`;
+  return [type, rate].filter(Boolean).join(', ');
+}
 
 export function groupDividends({
   payments,

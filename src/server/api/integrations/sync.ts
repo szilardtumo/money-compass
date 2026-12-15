@@ -8,7 +8,7 @@ import { UserError } from '@/lib/api/errors';
 import { IntegrationAccount } from '@/lib/types/integrations.types';
 import { DbClient, DbTx, schema } from '@/server/db';
 
-import { integrationProviders } from './providers';
+import { integrationProviders, ProviderEntry } from './providers';
 import { updateSecurityPrices } from '../investments/prices';
 import { revalueSubaccount } from '../investments/valuation';
 
@@ -84,6 +84,7 @@ export function getTodaySyncCount(account: IntegrationAccount) {
  * logged, failed ones too. A provider error that means the access ended revokes the integration.
  *
  * @param transaction Runs the database writes, with RLS for a user or without it for the cron job.
+ * @param sync Replaces the provider's sync, like with the writes of the files the user uploaded.
  */
 export async function syncAccount(
   account: IntegrationAccount & {
@@ -94,6 +95,7 @@ export async function syncAccount(
   },
   transaction: DbClient['rls'],
   trigger: 'manual' | 'cron',
+  sync?: ProviderEntry['sync'],
 ) {
   const { subaccountId, linkedAt } = account;
   if (!subaccountId || !linkedAt) {
@@ -117,7 +119,7 @@ export async function syncAccount(
       .values({ accountId: account.id, userId: account.userId, trigger, ...values });
 
   try {
-    const write = await provider.sync({ ...account, subaccountId, linkedAt });
+    const write = await (sync ?? provider.sync)({ ...account, subaccountId, linkedAt });
     const { importedCount } = await transaction(async (tx) => {
       // Waits for a concurrent sync of the account, so the writes below see its correction
       await tx
@@ -137,11 +139,20 @@ export async function syncAccount(
     });
 
     // The holdings are valued from the stored valuations, which would otherwise wait for the
-    // morning job. A failure here leaves that job to catch up and doesn't fail the sync.
-    if (importedCount) {
-      await updateSecurityPrices({ subaccountId })
-        .then(() => revalueSubaccount(subaccountId))
-        .catch((error) => console.error('Failed to revalue after the sync:', error));
+    // morning job. A failure here leaves that job to catch up and doesn't fail the sync. A broker
+    // also writes the day's prices, which change the value without new transactions.
+    if (
+      importedCount ||
+      (account.integration.provider !== 'enable_banking' && trigger === 'manual')
+    ) {
+      try {
+        if (importedCount) {
+          await updateSecurityPrices({ subaccountId });
+        }
+        await revalueSubaccount(subaccountId);
+      } catch (error) {
+        console.error('Failed to revalue after the sync:', error);
+      }
     }
   } catch (error) {
     const revoked = provider.isRevokedError(error);

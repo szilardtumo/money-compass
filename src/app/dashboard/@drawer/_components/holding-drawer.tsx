@@ -7,7 +7,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Account } from '@/lib/types/accounts.types';
 import { Category } from '@/lib/types/categories.types';
-import { formatCurrency, getChangeRatio } from '@/lib/utils/formatters';
+import { formatCurrency, formatPrice, getChangeRatio } from '@/lib/utils/formatters';
 import { HoldingDetail } from '@/server/api/investments/overview';
 import { apiQueries } from '@/server/api/queries';
 
@@ -34,6 +34,7 @@ export async function HoldingDrawer({ securityId }: { securityId: string }) {
 
   const lastPrice = holding.prices.at(-1)?.close;
   const cost = holding.value - holding.unrealizedGain;
+  const netGain = holding.unrealizedGain + holding.realizedGain;
   const details = [
     {
       label: 'Quantity',
@@ -42,13 +43,20 @@ export async function HoldingDrawer({ securityId }: { securityId: string }) {
     {
       label: 'Average cost',
       value:
-        holding.averageCost === null ? '–' : formatCurrency(holding.averageCost, holding.currency),
+        holding.averageCost === null
+          ? '–'
+          : formatPrice(holding.averageCost, holding.currency, holding.kind),
     },
     {
       label: 'Last price',
-      value: lastPrice === undefined ? '–' : formatCurrency(lastPrice, holding.priceCurrency),
+      value:
+        lastPrice === undefined ? '–' : formatPrice(lastPrice, holding.priceCurrency, holding.kind),
     },
-    { label: 'Dividends received', value: formatCurrency(holding.dividends, mainCurrency) },
+    {
+      label: holding.kind === 'bond' ? 'Coupons received' : 'Dividends received',
+      value: formatCurrency(holding.dividends, mainCurrency),
+    },
+    ...(holding.coupon ? [{ label: 'Coupon', value: holding.coupon }] : []),
   ];
 
   return (
@@ -59,7 +67,7 @@ export async function HoldingDrawer({ securityId }: { securityId: string }) {
       description={
         <span className="flex items-center gap-2">
           <span className="truncate">{[holding.name, ...holding.accountNames].join(' · ')}</span>
-          {holding.isUnpriced && <Badge variant="outline">Last IBKR price</Badge>}
+          {holding.isUnpriced && <Badge variant="outline">Last broker price</Badge>}
         </span>
       }
       stats={[
@@ -70,6 +78,11 @@ export async function HoldingDrawer({ securityId }: { securityId: string }) {
           change: getChangeRatio(holding.unrealizedGain, cost),
         },
         { label: 'Realized gain', value: holding.realizedGain },
+        {
+          label: 'Net gain',
+          value: netGain,
+          change: getChangeRatio(netGain, holding.bought),
+        },
       ]}
       mainCurrency={mainCurrency}
     >

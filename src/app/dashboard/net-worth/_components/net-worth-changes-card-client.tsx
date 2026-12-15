@@ -9,9 +9,10 @@ import {
   useHistoryRange,
 } from '@/components/cards/net-worth-history-card/use-history-range';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { BarChart, ChartTooltipContent } from '@/components/ui/chart';
+import { BarChart, ChartTooltipContent, chartColors } from '@/components/ui/chart';
 import { formatCurrency, formatPercent, getChangeColor } from '@/lib/utils/formatters';
 import { formatPeriodLabel, parsePeriod } from '@/lib/utils/periods';
+import { sumBy } from '@/lib/utils/sum-by';
 
 interface NetWorthChangesCardClientProps {
   /** Every month of the history, like "2026-10", the oldest first */
@@ -55,27 +56,42 @@ export function NetWorthChangesCardClient({
   const format = (value: number, options: Intl.NumberFormatOptions = {}) =>
     formatCurrency(value, mainCurrency, { maximumFractionDigits: 0, ...options });
   const formatChange = (value: number) => format(value, { signDisplay: 'exceptZero' });
+  const formatCompact = (value: number) =>
+    format(value, { notation: 'compact', maximumFractionDigits: 1 });
   const percent = (value: number, base: number, options: Intl.NumberFormatOptions = {}) =>
     base > 0 && formatPercent(value / base, { maximumFractionDigits: 1, ...options });
-  /** The label, the value, and what it is compared with */
-  const getParts = (item: Totals): (readonly [string, number, string | false])[] => [
-    [
-      'Saved',
-      item.saved,
-      item.income > 0 && `${percent(item.saved, item.income)} of ${format(item.income)} income`,
-    ],
+  /** Each source of the change, with what it is and what it is compared with */
+  const getParts = (item: Totals) => [
+    {
+      label: 'Saved',
+      hint: 'Income minus spending',
+      value: item.saved,
+      note:
+        item.income > 0 &&
+        `${percent(item.saved, item.income)} of ${formatCompact(item.income)} income`,
+    },
     ...(hasInvestments
-      ? ([
-          [
-            'Market gains',
-            item.marketGains,
-            item.invested > 0 &&
-              `${percent(item.marketGains, item.invested, { signDisplay: 'exceptZero' })} on ${format(item.invested)} in holdings`,
-          ],
-        ] as const)
+      ? [
+          {
+            label: 'Market gains',
+            hint: 'Holdings gaining value, apart from buys and sells',
+            value: item.marketGains,
+            note:
+              item.invested > 0 &&
+              `${percent(item.marketGains, item.invested, { signDisplay: 'exceptZero' })} on ${formatCompact(item.invested)} held`,
+          },
+        ]
       : []),
-    ['Transfers and adjustments', item.other, false],
-    ['Exchange rates', item.exchangeRates, false],
+    {
+      label: 'Transfers and adjustments',
+      hint: "Top-ups from accounts you don't track, exchanges and balance corrections",
+      value: item.other,
+    },
+    {
+      label: 'Exchange rates',
+      hint: 'Cash in other currencies, revalued at month-end rates',
+      value: item.exchangeRates,
+    },
   ];
   const sum = (key: 'saved' | 'income' | 'marketGains' | 'bought' | 'other' | 'exchangeRates') =>
     months.reduce((total, item) => total + item[key], 0);
@@ -87,58 +103,59 @@ export function NetWorthChangesCardClient({
     other: sum('other'),
     exchangeRates: sum('exchangeRates'),
   };
+  const parts = getParts(totals);
+  const total = sumBy(parts, (part) => part.value);
 
   return (
     <Card className={className}>
       <CardHeader>
         <CardTitle>Where the change came from</CardTitle>
         <CardDescription>
-          The change {getRangeLabel(range, firstDate)}, and each month&apos;s in the chart. Saved is
-          income minus spending.{' '}
-          {hasInvestments &&
-            'Market gains are the change in the value of your holdings, apart from buying and selling them. '}
-          Transfers and adjustments are the transactions excluded from analytics, like top-ups from
-          accounts you don&apos;t track, currency exchanges and balance corrections. Exchange rates
-          is how your cash in other currencies changed as the rates moved, with each month valued at
-          its last day&apos;s rate.
+          Your net worth change {getRangeLabel(range, firstDate)}, split by source. Hover a month
+          for its breakdown.
         </CardDescription>
       </CardHeader>
-      <CardContent className="flex flex-col gap-6">
-        <dl
-          className={cn(
-            'grid gap-4',
-            hasInvestments ? 'grid-cols-2 sm:grid-cols-5' : 'grid-cols-2 sm:grid-cols-4',
-          )}
-        >
-          {[
-            [
-              'Net worth change',
-              totals.saved + totals.marketGains + totals.other + totals.exchangeRates,
-              false,
-            ] as const,
-            ...getParts(totals),
-          ].map(([label, value, note]) => (
-            <div key={label}>
-              <dt className="text-xs text-muted-foreground">{label}</dt>
-              <dd className={cn('text-lg font-semibold', getChangeColor(value))}>
-                {formatChange(value)}
+      <CardContent className="@container flex flex-col gap-6">
+        <div>
+          <p className="text-xs text-muted-foreground">Net worth change</p>
+          <p className={cn('text-3xl font-semibold tabular-nums', getChangeColor(total))}>
+            {formatChange(total)}
+          </p>
+        </div>
+        <dl className="grid grid-cols-2 gap-3 @2xl:auto-cols-fr @2xl:grid-flow-col">
+          {parts.map((part, index) => (
+            <div key={part.label} className="flex flex-col gap-1 rounded-lg border p-3">
+              <dt className="flex items-center gap-2 text-xs font-medium">
+                <span
+                  className="size-2 shrink-0 rounded-full"
+                  style={{ backgroundColor: chartColors[index] }}
+                />
+                {part.label}
+              </dt>
+              <dd className={cn('text-lg font-semibold tabular-nums', getChangeColor(part.value))}>
+                {formatChange(part.value)}
               </dd>
-              {note && <dd className="text-xs text-muted-foreground">{note}</dd>}
+              {part.note && <dd className="text-xs">{part.note}</dd>}
+              <dd className="text-xs text-muted-foreground">{part.hint}</dd>
             </div>
           ))}
         </dl>
         <BarChart
           className="h-56"
           data={months.map((item) => {
-            const change = item.saved + item.marketGains + item.other + item.exchangeRates;
+            const monthParts = getParts({ ...item, invested: item.holdings + item.bought });
+            const change = sumBy(monthParts, (part) => part.value);
             return {
               label: formatPeriodLabel(parsePeriod(item.month), 'short'),
               Increase: change > 0 ? change : null,
               Decrease: change < 0 ? change : null,
               lines: [
-                ...getParts({ ...item, invested: item.holdings + item.bought }).map(
-                  ([name, value, note]) => [name, formatChange(value), note],
-                ),
+                ...monthParts.map((part, index) => [
+                  part.label,
+                  formatChange(part.value),
+                  part.note,
+                  chartColors[index],
+                ]),
                 ['Net worth change', formatChange(change)],
               ],
             };
@@ -147,8 +164,12 @@ export function NetWorthChangesCardClient({
           categories={['Increase', 'Decrease']}
           colors={['var(--success)', 'var(--destructive)']}
           type="stacked"
-          valueFormatter={(value) => formatChange(value as number)}
-          yAxisWidth={72}
+          valueFormatter={(value) =>
+            (value as number).toLocaleString('en-US', {
+              notation: 'compact',
+              maximumFractionDigits: 1,
+            })
+          }
           showGridLines={false}
           showLegend={false}
           customTooltipContent={ChangeTooltip}
@@ -163,7 +184,8 @@ export function ChangeTooltip({
   payload,
   label,
 }: ComponentProps<typeof ChartTooltipContent>) {
-  const lines: [string, string, (string | false)?][] | undefined = payload?.[0]?.payload.lines;
+  const lines: [string, string, (string | false)?, string?][] | undefined =
+    payload?.[0]?.payload.lines;
   if (!active || !lines) {
     return null;
   }
@@ -171,7 +193,7 @@ export function ChangeTooltip({
   return (
     <div className="grid min-w-48 gap-1.5 rounded-lg border border-border/50 bg-background px-2.5 py-1.5 text-xs shadow-xl">
       <p className="font-medium">{label}</p>
-      {lines.map(([name, value, note], index) => (
+      {lines.map(([name, value, note, color], index) => (
         <div key={name}>
           <div
             className={cn(
@@ -179,7 +201,13 @@ export function ChangeTooltip({
               index === lines.length - 1 && 'font-medium',
             )}
           >
-            <span className={index < lines.length - 1 ? 'text-muted-foreground' : undefined}>
+            <span
+              className={cn(
+                'flex items-center gap-1.5',
+                index < lines.length - 1 && 'text-muted-foreground',
+              )}
+            >
+              {color && <span className="size-2 rounded-full" style={{ backgroundColor: color }} />}
               {name}
             </span>
             <span className="font-mono tabular-nums">{value}</span>

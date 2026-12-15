@@ -50,7 +50,7 @@ async function InvestmentsOverview() {
         <ChartCandlestickIcon className="size-10 text-muted-foreground" />
         <PlaceholderAreaTitle>No investments yet</PlaceholderAreaTitle>
         <PlaceholderAreaDescription>
-          Connect IBKR to see your holdings, their value and your allocation.
+          Connect IBKR or Államkincstár to see your holdings, their value and your allocation.
         </PlaceholderAreaDescription>
         <Link href="/dashboard/integrations" className={buttonVariants()}>
           Go to integrations

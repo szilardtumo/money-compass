@@ -5,6 +5,7 @@ import { createDayConverter } from '@/lib/utils/currencies';
 
 import {
   BrokerSubaccount,
+  describeCoupon,
   DividendPayment,
   getYearlyGains,
   groupDividends,
@@ -56,6 +57,7 @@ const holding = (
   priceCurrency: currency,
   value,
   unrealizedGain,
+  coupon: null,
   yearGain: 0,
   yearInvested: 0,
   dayChange,
@@ -118,17 +120,26 @@ describe('summarizePortfolio', () => {
 });
 
 describe('groupDividends', () => {
-  const payment = (date: string, amount: number, isin: string | null): DividendPayment => ({
+  const payment = (
+    date: string,
+    amount: number,
+    isin: string | null,
+    securityId: string | null = null,
+  ): DividendPayment => ({
     transactionId: `${date}-${amount}`,
     subaccountId: 'usd',
     date: new Date(date),
     amount,
     isin,
+    securityId,
+    couponRate: null,
   });
+  const fix = { id: 'fix', symbol: 'FixMÁP 2030/Q4', name: 'Fix Magyar Állampapír', isin: null };
   const aapl = 'US0378331005';
   const ko = 'US1912161007';
 
   it('sums each month after withholding tax and groups the last 12 months by security', () => {
+    // The coupon is linked to its bond by the import, as the bond has no ISIN
     const dividends = groupDividends({
       payments: [
         payment('2024-11-14', 99, aapl),
@@ -138,11 +149,13 @@ describe('groupDividends', () => {
         payment('2026-08-14', -3, aapl),
         payment('2026-08-28', 8, ko),
         payment('2026-08-28', -1.2, ko),
+        payment('2026-10-24', 5, null, 'fix'),
         payment('2026-11-02', 4, null),
       ],
       securities: [
         { id: 'aapl', symbol: 'AAPL', name: 'APPLE INC', isin: aapl },
         { id: 'ko', symbol: 'KO', name: 'COCA-COLA CO', isin: ko },
+        fix,
       ],
       now: new Date('2026-11-15'),
     });
@@ -152,16 +165,18 @@ describe('groupDividends', () => {
     expect(dividends.months.at(-1)).toEqual({ month: '2026-11', amount: 4 });
     expect(dividends.months.filter((item) => item.amount)).toEqual([
       { month: '2026-08', amount: 23.8 },
+      { month: '2026-10', amount: 5 },
       { month: '2026-11', amount: 4 },
     ]);
     // 2025-02 is more than 12 months back
-    expect(dividends.total).toBeCloseTo(27.8, 10);
+    expect(dividends.total).toBeCloseTo(32.8, 10);
     expect(dividends.bySecurity).toEqual([
       { security: { id: 'aapl', symbol: 'AAPL', name: 'APPLE INC', isin: aapl }, amount: 17 },
       {
         security: { id: 'ko', symbol: 'KO', name: 'COCA-COLA CO', isin: ko },
         amount: expect.closeTo(6.8),
       },
+      { security: fix, amount: 5 },
       { security: null, amount: 4 },
     ]);
   });
@@ -247,6 +262,43 @@ describe('getYearlyGains', () => {
       { date: '2026-01-02', value: 1037, netInvested: 1000 },
     ]);
     expect(year.return).toBeCloseTo(0.037, 8);
+  });
+});
+
+describe('describeCoupon', () => {
+  const coupon = (date: string, couponRate: number): DividendPayment => ({
+    transactionId: date,
+    subaccountId: 'huf',
+    date: new Date(date),
+    amount: 1,
+    isin: null,
+    securityId: 'fix',
+    couponRate,
+  });
+
+  it('gives the yearly rate of the latest coupon, apart from a longer first period', () => {
+    // The series is held in two accounts, which get their coupons on the same day
+    const payments = [
+      coupon('2026-10-26', 0.0175),
+      coupon('2026-10-26', 0.0175),
+      coupon('2026-04-23', 0.0207),
+      coupon('2026-07-23', 0.0175),
+    ];
+    expect(describeCoupon('Fix Magyar Állampapír 2031/Q1', payments)).toBe(
+      'Fixed, 7% a year, paid quarterly',
+    );
+  });
+
+  it('gives the rate of a single coupon as it is', () => {
+    expect(describeCoupon('Prémium Magyar Állampapír 2032/I', [coupon('2025-04-22', 0.138)])).toBe(
+      'Inflation-linked, last coupon 13.8%',
+    );
+  });
+
+  it('describes a bond without coupons by its type', () => {
+    expect(describeCoupon('Bónusz Magyar Állampapír 2031/R1', [])).toBe('Variable');
+    expect(describeCoupon('Diszkont Kincstárjegy D250122', [])).toBe('Discount, no coupon');
+    expect(describeCoupon('Apple Inc', [])).toBeNull();
   });
 });
 

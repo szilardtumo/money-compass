@@ -18,7 +18,7 @@ export const securityPrices = pgTable(
     currency: text()
       .notNull()
       .references(() => currencies.id, { onUpdate: 'cascade' }),
-    source: text({ enum: ['yahoo', 'ibkr', 'manual'] }).notNull(),
+    source: text({ enum: ['yahoo', 'ibkr', 'kincstar', 'manual'] }).notNull(),
   },
   (table) => [
     primaryKey({ columns: [table.securityId, table.date] }),

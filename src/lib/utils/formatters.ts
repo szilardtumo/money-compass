@@ -41,6 +41,16 @@ export function getCurrencySymbol(currency: string) {
     .trim();
 }
 
+/** A security's price, or a bond's as a share of its face value, like "99.87%" */
+export function formatPrice(
+  value: number,
+  currency: string,
+  kind: string,
+  options: Intl.NumberFormatOptions = {},
+) {
+  return kind === 'bond' ? formatPercent(value, options) : formatCurrency(value, currency, options);
+}
+
 export function formatPercent(value: number, options: Intl.NumberFormatOptions = {}) {
   return Intl.NumberFormat('en-US', {
     style: 'percent',
