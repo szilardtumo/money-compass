@@ -33,13 +33,14 @@ interface BrokerEntry {
 }
 
 // The default categories of the rows that have no merchant to take one from. A renamed or deleted
-// category leaves its rows uncategorized. The migration categorize_ibkr_transactions matches these.
-const getCategoryName = (entry: { type: string; amount: number }) =>
+// category leaves its rows uncategorized. The migration investments_category matches these.
+// Dividends, coupons and their withholding tax are investment returns, so they stay out of income.
+const getCategoryName = (entry: { type: string; amount: number; security?: unknown }) =>
   ({
-    dividend: 'Other income',
-    interest: entry.amount > 0 ? 'Other income' : 'Fees',
+    dividend: 'Investments',
+    interest: entry.security ? 'Investments' : entry.amount > 0 ? 'Other income' : 'Fees',
     broker_fee: 'Fees',
-    withholding_tax: 'Taxes',
+    withholding_tax: 'Investments',
     transfer: 'Own transfers',
   })[entry.type];
 
