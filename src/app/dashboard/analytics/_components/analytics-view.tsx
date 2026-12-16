@@ -76,7 +76,7 @@ export function AnalyticsView({
   const monthCount = period.year < now.year ? 12 : now.month + 1;
   const getCaption = (total: { amount: number; previousAmount: number }) =>
     period.unit === 'month'
-      ? `${format(total.previousAmount)} in ${formatPeriodLabel(shiftPeriod(period, -1))}`
+      ? `${format(total.previousAmount)} a month on average in the 12 months before`
       : `${format(total.amount / monthCount)} a month`;
   const net = totals.income.amount - totals.spending.amount;
   const savingsRate = totals.income.amount > 0 ? net / totals.income.amount : null;

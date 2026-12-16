@@ -119,8 +119,8 @@ export const getTotals = createApiQuery<
 });
 
 /**
- * Returns the spending and income of a period by category and merchant, compared to the period
- * before, and the totals of its year's months or of the years up to it for a chart, and the daily
+ * Returns the spending and income of a period by category and merchant, compared to the monthly
+ * average of the 12 months before a month or to the year before a year, and the totals of its year's months or of the years up to it for a chart, and the daily
  * spending of its month and the one before. Amounts are in the main currency.
  *
  * @param input.period Like "2026-10" for a month or "2026" for a year
@@ -131,11 +131,15 @@ export const getAnalytics = createApiQuery<{ period: string; subaccountIds?: str
     'use cache: private';
     const period = parsePeriod(input.period);
     const previous = shiftPeriod(period, -1);
+    const comparePeriods =
+      period.unit === 'month'
+        ? Array.from({ length: 12 }, (_, index) => shiftPeriod(period, index - 12))
+        : [previous];
     const chartPeriods =
       period.unit === 'year'
         ? Array.from({ length: 5 }, (_, index) => shiftPeriod(period, index - 4))
         : getChartMonths(input.period).map((month) => parsePeriod(month));
-    const ranges = [...chartPeriods, previous].map(getPeriodRange);
+    const ranges = [...chartPeriods, ...comparePeriods].map(getPeriodRange);
     const paceMonths = period.unit === 'month' ? [previous, period] : [];
 
     const [{ mainCurrency, totals: rows }, pace] = await Promise.all([
@@ -156,7 +160,7 @@ export const getAnalytics = createApiQuery<{ period: string; subaccountIds?: str
     ]);
 
     const currentParam = formatPeriodParam(period);
-    const previousParam = formatPeriodParam(previous);
+    const compareParams = new Set(comparePeriods.map(formatPeriodParam));
     const chart = chartPeriods.map((item) => ({
       period: formatPeriodParam(item),
       spending: 0,
@@ -178,7 +182,7 @@ export const getAnalytics = createApiQuery<{ period: string; subaccountIds?: str
         total.amount += amount;
         total.transactionCount += count;
       } else {
-        total.previousAmount += amount;
+        total.previousAmount += amount / comparePeriods.length;
       }
     };
     for (const row of rows) {
@@ -193,7 +197,7 @@ export const getAnalytics = createApiQuery<{ period: string; subaccountIds?: str
       if (chartItem) {
         chartItem[row.side] += amount;
       }
-      if (!isCurrent && row.bucket !== previousParam) {
+      if (!isCurrent && !compareParams.has(row.bucket)) {
         continue;
       }
 
