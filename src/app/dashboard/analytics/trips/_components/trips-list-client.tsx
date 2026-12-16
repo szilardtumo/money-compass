@@ -1,6 +1,7 @@
 'use client';
 
 import { createColumnHelper } from '@tanstack/react-table';
+import { differenceInCalendarDays, parseISO } from 'date-fns';
 import { PlusIcon } from 'lucide-react';
 import { useMemo, useState } from 'react';
 
@@ -42,11 +43,19 @@ export function TripsListClient({ trips, categories, mainCurrency }: TripsListCl
         columnHelper.accessor('startDate', {
           header: 'Dates',
           enableGlobalFilter: false,
-          cell: ({ row }) => (
-            <span className="whitespace-nowrap">
-              {formatDateRange(row.original.startDate, row.original.endDate)}
-            </span>
-          ),
+          cell: ({ row }) => {
+            const { startDate, endDate } = row.original;
+            const days = differenceInCalendarDays(parseISO(endDate), parseISO(startDate)) + 1;
+            return (
+              <span className="whitespace-nowrap">
+                {formatDateRange(startDate, endDate)}
+                <span className="text-muted-foreground">
+                  {' '}
+                  · {days} {days === 1 ? 'day' : 'days'}
+                </span>
+              </span>
+            );
+          },
         }),
         columnHelper.accessor((row) => row.category?.name ?? '', {
           id: 'category',
