@@ -1,7 +1,6 @@
-import { LandmarkIcon, PlusIcon } from 'lucide-react';
+import { LandmarkIcon } from 'lucide-react';
 import { Suspense } from 'react';
 
-import { Button } from '@/components/ui/button';
 import { ErrorBoundary } from '@/components/ui/error-boundary';
 import { PageHeaderSlotContent } from '@/components/ui/page-header-slot';
 import { PageHeaderTitle } from '@/components/ui/page-layout';
@@ -10,12 +9,10 @@ import {
   PlaceholderAreaDescription,
   PlaceholderAreaTitle,
 } from '@/components/ui/placeholder-area';
-import { Skeleton } from '@/components/ui/skeleton';
 import { apiQueries } from '@/server/api/queries';
 
 import { AddIntegrationDialog } from './_components/add-integration-dialog';
-import { ConnectIbkrDialog } from './_components/connect-ibkr-dialog';
-import { ImportKincstarDialog } from './_components/import-kincstar-dialog';
+import { AddIntegrationMenu } from './_components/add-integration-menu';
 import { IntegrationCard } from './_components/integration-card';
 import { IntegrationErrorToaster } from './_components/integration-error-toaster';
 
@@ -39,24 +36,8 @@ export default async function IntegrationsPage() {
     <>
       <PageHeaderSlotContent>
         <PageHeaderTitle>Integrations</PageHeaderTitle>
-        <ImportKincstarDialog>
-          <Button variant="outline" icon={PlusIcon}>
-            Connect Államkincstár
-          </Button>
-        </ImportKincstarDialog>
-        <ConnectIbkrDialog>
-          <Button variant="outline" icon={PlusIcon}>
-            Connect IBKR
-          </Button>
-        </ConnectIbkrDialog>
-        <ErrorBoundary
-          fallback={
-            <Button icon={PlusIcon} disabled title="Couldn't load the bank list. Reload to retry.">
-              Connect bank
-            </Button>
-          }
-        >
-          <Suspense fallback={<Skeleton className="w-36 h-9" />}>
+        <ErrorBoundary fallback={<AddIntegrationMenu institutions={null} />}>
+          <Suspense fallback={<AddIntegrationMenu institutions={undefined} />}>
             <AddIntegrationDialog />
           </Suspense>
         </ErrorBoundary>

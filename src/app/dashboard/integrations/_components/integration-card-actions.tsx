@@ -66,7 +66,7 @@ export function IntegrationCardActions({ integration }: IntegrationCardActionsPr
       : null;
 
   return (
-    <div className="w-full flex gap-4">
+    <div className="flex w-full flex-wrap items-center gap-2 sm:gap-4">
       {integration.provider === 'kincstar' && (
         <ImportKincstarDialog integrationId={integration.id} lastImportedAt={lastImportedAt}>
           <Button variant="outline" icon={UploadIcon}>

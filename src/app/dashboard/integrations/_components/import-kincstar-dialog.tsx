@@ -44,12 +44,18 @@ export function ImportKincstarDialog({
   children,
   integrationId,
   lastImportedAt,
+  open: controlledOpen,
+  onOpenChange,
 }: {
   integrationId?: string;
-  children: React.ReactNode;
+  children?: React.ReactNode;
   lastImportedAt?: Date | null;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = controlledOpen ?? internalOpen;
+  const setOpen = onOpenChange ?? setInternalOpen;
   const [files, setFiles] = useState<File[]>([]);
   const { execute, isPending } = useActionWithToast(apiActions.integrations.importKincstar, {
     loadingToast: 'Importing the WebKincstár exports...',
@@ -77,7 +83,7 @@ export function ImportKincstarDialog({
         setFiles([]);
       }}
     >
-      <DialogTrigger asChild>{children}</DialogTrigger>
+      {children && <DialogTrigger asChild>{children}</DialogTrigger>}
       <DialogContent>
         <DialogHeader>
           <DialogTitle>

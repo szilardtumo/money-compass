@@ -1,7 +1,6 @@
 'use client';
 
 import { zodResolver } from '@hookform/resolvers/zod';
-import { PlusIcon } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { Combobox } from '@/components/ui/combobox';
@@ -11,7 +10,6 @@ import {
   DialogDescription,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from '@/components/ui/dialog';
 import {
   Form,
@@ -25,15 +23,21 @@ import { useHookFormActionWithToast } from '@/hooks/useActionWithToast';
 import { startIntegrationAuthSchema } from '@/lib/validation/integrations';
 import { apiActions } from '@/server/api/actions';
 
-type InstitutionOption = { name: string; country: string };
+export type InstitutionOption = { name: string; country: string };
 
 const toLabel = (institution: InstitutionOption) => `${institution.name} (${institution.country})`;
 
 interface AddIntegrationDialogClientProps {
   institutions: InstitutionOption[];
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
 }
 
-export function AddIntegrationDialogClient({ institutions }: AddIntegrationDialogClientProps) {
+export function AddIntegrationDialogClient({
+  institutions,
+  open,
+  onOpenChange,
+}: AddIntegrationDialogClientProps) {
   const { form, handleSubmitWithAction, action } = useHookFormActionWithToast(
     apiActions.integrations.startIntegrationAuth,
     zodResolver(startIntegrationAuthSchema),
@@ -50,10 +54,7 @@ export function AddIntegrationDialogClient({ institutions }: AddIntegrationDialo
   );
 
   return (
-    <Dialog>
-      <DialogTrigger asChild>
-        <Button icon={PlusIcon}>Connect bank</Button>
-      </DialogTrigger>
+    <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Connect bank</DialogTitle>

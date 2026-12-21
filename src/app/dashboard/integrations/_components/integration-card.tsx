@@ -67,16 +67,38 @@ export function IntegrationCard({
     ),
   );
 
+  const accountRows = integration.accounts.map((account) => {
+    const linked = account.subaccountId ? subaccounts.get(account.subaccountId) : undefined;
+    const [lastLog] = account.syncLogs;
+    // Of the last sync that succeeded, so a failed sync doesn't hide a mismatch
+    const lastWarning = account.syncLogs.find((log) => !log.error)?.warning;
+    const options = [...subaccounts]
+      .filter(
+        ([id, subaccount]) =>
+          subaccount.currency === account.currency && !linkedSubaccountIds.has(id),
+      )
+      .map(([id, subaccount]) => ({
+        label: subaccount.label,
+        value: id,
+        corrections: correctionCounts[id] ?? 0,
+      }));
+    const canSync =
+      (integration.status === 'active' || integration.status === 'expiring') &&
+      account.syncsToday < dailySyncLimit;
+
+    return { account, linked, lastLog, lastWarning, options, canSync };
+  });
+
   return (
     <Card>
       <CardHeader>
-        <div className="flex items-center gap-4">
-          <Avatar className="size-8 rounded-md">
+        <div className="flex min-w-0 items-center gap-3 sm:gap-4">
+          <Avatar className="size-8 shrink-0 rounded-md">
             <AvatarImage src={integration.institutionLogoUrl} className="object-contain" />
             <AvatarFallback>{integration.institutionName[0]}</AvatarFallback>
           </Avatar>
-          <div className="flex flex-col gap-1.5">
-            <CardTitle>{integration.institutionName}</CardTitle>
+          <div className="flex min-w-0 flex-col gap-1">
+            <CardTitle className="truncate">{integration.institutionName}</CardTitle>
             <CardDescription>
               {integration.provider === 'kincstar'
                 ? 'Updated by importing WebKincstár exports'
@@ -118,103 +140,154 @@ export function IntegrationCard({
             </AlertDescription>
           </Alert>
         )}
-        {integration.accounts.length ? (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Bank account</TableHead>
-                <TableHead>Subaccount</TableHead>
-                <TableHead>Last successful sync</TableHead>
-                <TableHead>
-                  <span className="sr-only">Actions</span>
-                </TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {integration.accounts.map((account) => {
-                const linked = account.subaccountId
-                  ? subaccounts.get(account.subaccountId)
-                  : undefined;
-                const [lastLog] = account.syncLogs;
-                // Of the last sync that succeeded, so a failed sync doesn't hide a mismatch
-                const lastWarning = account.syncLogs.find((log) => !log.error)?.warning;
-
-                return (
-                  <TableRow key={account.id}>
-                    <TableCell>
-                      <p>
-                        {account.name || account.iban}{' '}
+        {accountRows.length ? (
+          <>
+            <div className="flex flex-col divide-y md:hidden">
+              {accountRows.map(({ account, linked, lastLog, lastWarning, options, canSync }) => (
+                <div key={account.id} className="flex flex-col gap-3 py-3 first:pt-0 last:pb-0">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="flex flex-wrap items-center gap-1.5 font-medium">
+                        <span className="break-all">{account.name || account.iban}</span>
                         <Badge variant="secondary" className="uppercase">
                           {account.currency}
                         </Badge>
                       </p>
-                      {!!account.name && <p className="text-muted-foreground">{account.iban}</p>}
-                    </TableCell>
-                    <TableCell>
+                      {!!account.name && (
+                        <p className="truncate text-xs text-muted-foreground">{account.iban}</p>
+                      )}
+                    </div>
+                    <div className="shrink-0">
+                      <IntegrationAccountActions
+                        integrationAccountId={account.id}
+                        provider={integration.provider}
+                        currency={account.currency}
+                        linkedLabel={linked?.label}
+                        options={options}
+                        canSync={canSync}
+                        syncLogs={account.syncLogs}
+                      />
+                    </div>
+                  </div>
+                  <div className="grid gap-1 text-sm">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="shrink-0 text-muted-foreground">Subaccount</span>
                       {linked ? (
                         <DrawerLink
                           to={{ account: linked.accountId }}
-                          className="underline underline-offset-4"
+                          className="truncate text-right underline underline-offset-4"
                         >
                           {linked.label}
                         </DrawerLink>
                       ) : (
                         <span className="text-muted-foreground">Not linked</span>
                       )}
-                    </TableCell>
-                    <TableCell>
+                    </div>
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="shrink-0 text-muted-foreground">Last sync</span>
                       {account.lastSyncedAt ? (
-                        <>
-                          <p>
-                            <RelativeTime date={account.lastSyncedAt} />
-                          </p>
-                          <p className="text-muted-foreground">
-                            {account.syncsToday} of {dailySyncLimit} syncs used today
-                          </p>
-                        </>
+                        <span className="text-right">
+                          <RelativeTime date={account.lastSyncedAt} />
+                          <span className="text-muted-foreground">
+                            {' '}
+                            · {account.syncsToday}/{dailySyncLimit} today
+                          </span>
+                        </span>
                       ) : (
                         <span className="text-muted-foreground">Never</span>
                       )}
-                      {lastLog?.error && (
-                        <p className="max-w-72 whitespace-normal text-destructive">
-                          The last sync failed: {lastLog.error}
-                        </p>
-                      )}
-                      {lastWarning && (
-                        <p className="max-w-72 whitespace-normal text-amber-600 dark:text-amber-500">
-                          {lastWarning}
-                        </p>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      <IntegrationAccountActions
-                        integrationAccountId={account.id}
-                        provider={integration.provider}
-                        currency={account.currency}
-                        linkedLabel={linked?.label}
-                        options={[...subaccounts]
-                          .filter(
-                            ([id, subaccount]) =>
-                              subaccount.currency === account.currency &&
-                              !linkedSubaccountIds.has(id),
-                          )
-                          .map(([id, subaccount]) => ({
-                            label: subaccount.label,
-                            value: id,
-                            corrections: correctionCounts[id] ?? 0,
-                          }))}
-                        canSync={
-                          (integration.status === 'active' || integration.status === 'expiring') &&
-                          account.syncsToday < dailySyncLimit
-                        }
-                        syncLogs={account.syncLogs}
-                      />
-                    </TableCell>
+                    </div>
+                    {lastLog?.error && (
+                      <p className="text-destructive">The last sync failed: {lastLog.error}</p>
+                    )}
+                    {lastWarning && (
+                      <p className="text-amber-600 dark:text-amber-500">{lastWarning}</p>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="hidden md:block">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Bank account</TableHead>
+                    <TableHead>Subaccount</TableHead>
+                    <TableHead>Last successful sync</TableHead>
+                    <TableHead>
+                      <span className="sr-only">Actions</span>
+                    </TableHead>
                   </TableRow>
-                );
-              })}
-            </TableBody>
-          </Table>
+                </TableHeader>
+                <TableBody>
+                  {accountRows.map(
+                    ({ account, linked, lastLog, lastWarning, options, canSync }) => (
+                      <TableRow key={account.id}>
+                        <TableCell>
+                          <p>
+                            {account.name || account.iban}{' '}
+                            <Badge variant="secondary" className="uppercase">
+                              {account.currency}
+                            </Badge>
+                          </p>
+                          {!!account.name && (
+                            <p className="text-muted-foreground">{account.iban}</p>
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          {linked ? (
+                            <DrawerLink
+                              to={{ account: linked.accountId }}
+                              className="underline underline-offset-4"
+                            >
+                              {linked.label}
+                            </DrawerLink>
+                          ) : (
+                            <span className="text-muted-foreground">Not linked</span>
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          {account.lastSyncedAt ? (
+                            <>
+                              <p>
+                                <RelativeTime date={account.lastSyncedAt} />
+                              </p>
+                              <p className="text-muted-foreground">
+                                {account.syncsToday} of {dailySyncLimit} syncs used today
+                              </p>
+                            </>
+                          ) : (
+                            <span className="text-muted-foreground">Never</span>
+                          )}
+                          {lastLog?.error && (
+                            <p className="max-w-72 whitespace-normal text-destructive">
+                              The last sync failed: {lastLog.error}
+                            </p>
+                          )}
+                          {lastWarning && (
+                            <p className="max-w-72 whitespace-normal text-amber-600 dark:text-amber-500">
+                              {lastWarning}
+                            </p>
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          <IntegrationAccountActions
+                            integrationAccountId={account.id}
+                            provider={integration.provider}
+                            currency={account.currency}
+                            linkedLabel={linked?.label}
+                            options={options}
+                            canSync={canSync}
+                            syncLogs={account.syncLogs}
+                          />
+                        </TableCell>
+                      </TableRow>
+                    ),
+                  )}
+                </TableBody>
+              </Table>
+            </div>
+          </>
         ) : (
           <p className="text-center text-muted-foreground text-sm">
             The bank didn&apos;t share any accounts. Delete this integration and connect the bank

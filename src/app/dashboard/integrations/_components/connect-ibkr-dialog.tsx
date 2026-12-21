@@ -106,13 +106,23 @@ function ConnectIbkrForm({ onSuccess }: { onSuccess: () => void }) {
   );
 }
 
-/** Connects IBKR, or renews the token of a connected query. The children open the dialog. */
-export function ConnectIbkrDialog({ children }: { children: React.ReactNode }) {
-  const [open, setOpen] = useState(false);
+/** Connects IBKR, or renews the token of a connected query. */
+export function ConnectIbkrDialog({
+  children,
+  open: controlledOpen,
+  onOpenChange,
+}: {
+  children?: React.ReactNode;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+}) {
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = controlledOpen ?? internalOpen;
+  const setOpen = onOpenChange ?? setInternalOpen;
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>{children}</DialogTrigger>
+      {children && <DialogTrigger asChild>{children}</DialogTrigger>}
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Connect Interactive Brokers</DialogTitle>
