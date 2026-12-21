@@ -6,6 +6,7 @@ import {
   MenuIcon,
   PlaneIcon,
   PlugIcon,
+  SparklesIcon,
   StoreIcon,
   TagsIcon,
   TrendingUpIcon,
@@ -78,6 +79,9 @@ function NavbarContent() {
             Trips
           </NavItem>
         </div>
+        <NavItem href="/dashboard/assistant" icon={<SparklesIcon className="size-4 mr-2" />}>
+          Assistant
+        </NavItem>
         <NavItem href="/dashboard/integrations" icon={<PlugIcon className="size-4 mr-2" />}>
           Integrations
         </NavItem>
