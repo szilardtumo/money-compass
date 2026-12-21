@@ -1,7 +1,7 @@
 'use client';
 
 import { min } from 'date-fns';
-import { UploadIcon } from 'lucide-react';
+import { RefreshCwIcon, UploadIcon } from 'lucide-react';
 
 import {
   AlertDialog,
@@ -24,9 +24,24 @@ import { ImportKincstarDialog } from './import-kincstar-dialog';
 
 interface IntegrationCardActionsProps {
   integration: Integration;
+  canSyncAll: boolean;
 }
 
-export function IntegrationCardActions({ integration }: IntegrationCardActionsProps) {
+export function IntegrationCardActions({ integration, canSyncAll }: IntegrationCardActionsProps) {
+  const { execute: executeSyncAll, isPending: isSyncAllPending } = useActionWithToast(
+    apiActions.integrations.syncIntegration,
+    {
+      loadingToast: 'Syncing all accounts...',
+      successToast: ({ data }) =>
+        data.failed
+          ? `Synced ${data.synced} of ${data.synced + data.failed} accounts (${data.failed} failed).`
+          : `Synced ${data.synced} account${data.synced === 1 ? '' : 's'}!`,
+      errorToast: ({ errorMessage }) => ({
+        title: 'Failed to sync accounts',
+        description: errorMessage,
+      }),
+    },
+  );
   const { execute: executeRenew, isPending: isRenewPending } = useActionWithToast(
     apiActions.integrations.startIntegrationAuth,
     {
@@ -67,6 +82,17 @@ export function IntegrationCardActions({ integration }: IntegrationCardActionsPr
 
   return (
     <div className="flex w-full flex-wrap items-center gap-2 sm:gap-4">
+      {integration.provider !== 'kincstar' && linked.length > 0 && (
+        <Button
+          variant="outline"
+          icon={RefreshCwIcon}
+          isLoading={isSyncAllPending}
+          disabled={!canSyncAll || isSyncAllPending}
+          onClick={() => executeSyncAll(integration.id)}
+        >
+          Sync all
+        </Button>
+      )}
       {integration.provider === 'kincstar' && (
         <ImportKincstarDialog integrationId={integration.id} lastImportedAt={lastImportedAt}>
           <Button variant="outline" icon={UploadIcon}>

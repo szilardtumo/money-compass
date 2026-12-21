@@ -1,6 +1,6 @@
 'use server';
 
-import { addSeconds, subDays } from 'date-fns';
+import { addSeconds, isPast, subDays } from 'date-fns';
 import { and, eq, getTableColumns } from 'drizzle-orm';
 import { revalidatePath } from 'next/cache';
 import { cookies, headers } from 'next/headers';
@@ -23,10 +23,11 @@ import {
 import { DbTx, schema } from '@/server/db';
 
 import { AUTH_COOKIE, CALLBACK_PATH } from './auth';
+import { integrationProviders } from './providers';
 import { IbkrCredentials, getIbkrIdentificationHash } from './providers/ibkr-flex';
 import { importKincstarAccount } from './providers/kincstar';
 import { getInstitutions } from './queries';
-import { syncAccount } from './sync';
+import { getTodaySyncCount, syncAccount } from './sync';
 import { getCurrencies } from '../currencies/queries';
 import { enrichMerchants } from '../merchants/categorize';
 
@@ -374,6 +375,59 @@ export const syncIntegrationAccount = authenticatedActionClient
       after(() => enrichMerchants(ctx.db.rls, ctx.userId));
     } finally {
       // A failed sync can mark the integration as revoked
+      revalidatePath('/dashboard', 'layout');
+    }
+  });
+
+/** Syncs all linked accounts of an integration that haven't reached their daily sync limit. */
+export const syncIntegration = authenticatedActionClient
+  .inputSchema(z.uuid())
+  .action(async ({ parsedInput: integrationId, ctx }) => {
+    const integration = await ctx.db.rls((tx) =>
+      tx.query.integrations.findFirst({
+        where: eq(schema.integrations.id, integrationId),
+        with: { accounts: true },
+      }),
+    );
+    if (!integration) {
+      throw new NotFoundError('integration', integrationId);
+    }
+    if (integration.provider === 'kincstar') {
+      throw new UserError('WebKincstár accounts update by importing exports.');
+    }
+    if (integration.revokedAt || isPast(integration.expiresAt)) {
+      throw new UserError('The access to the bank ended. Renew it to sync again.');
+    }
+
+    const { dailySyncLimit } = integrationProviders[integration.provider];
+    const linked = integration.accounts.filter((account) => account.subaccountId);
+    if (!linked.length) {
+      throw new UserError('Link at least one account before syncing.');
+    }
+    const syncable = linked.filter((account) => getTodaySyncCount(account) < dailySyncLimit);
+    if (!syncable.length) {
+      throw new UserError(`Every linked account was already synced ${dailySyncLimit} times today.`);
+    }
+
+    try {
+      const results = await Promise.allSettled(
+        syncable.map((account) => syncAccount({ ...account, integration }, ctx.db.rls, 'manual')),
+      );
+      const synced = results.filter((result) => result.status === 'fulfilled').length;
+      const failed = results.length - synced;
+
+      if (synced > 0) {
+        after(() => enrichMerchants(ctx.db.rls, ctx.userId));
+      }
+      if (!synced) {
+        const firstError = results.find(
+          (result): result is PromiseRejectedResult => result.status === 'rejected',
+        )?.reason;
+        throw firstError instanceof Error ? firstError : new UserError('Failed to sync accounts.');
+      }
+
+      return { synced, failed };
+    } finally {
       revalidatePath('/dashboard', 'layout');
     }
   });

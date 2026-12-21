@@ -296,7 +296,10 @@ export function IntegrationCard({
         )}
       </CardContent>
       <CardFooter>
-        <IntegrationCardActions integration={integration} />
+        <IntegrationCardActions
+          integration={integration}
+          canSyncAll={accountRows.some(({ linked, canSync }) => !!linked && canSync)}
+        />
       </CardFooter>
     </Card>
   );
