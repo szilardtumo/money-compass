@@ -5,6 +5,7 @@ import { PageContent, PageHeader, PageLayout } from '@/components/ui/page-layout
 import { ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable';
 import { env } from '@/lib/env';
 
+import { AssistantChatProvider } from './_components/assistant-chat-provider';
 import { AssistantSheet } from './_components/assistant-sheet';
 import { Navbar } from './_components/navbar';
 
@@ -18,16 +19,18 @@ export default function DashboardLayout({ children, drawer }: LayoutProps<'/dash
         >
           <Navbar />
           <ResizablePanel id="main-panel" defaultSize="80%">
-            <PageLayout>
-              <PageHeaderSlotProvider>
-                <PageHeader className="flex items-center gap-2">
-                  <PageHeaderSlot />
-                  <AssistantSheet isConfigured={Boolean(env.ANTHROPIC_API_KEY)} />
-                </PageHeader>
+            <AssistantChatProvider>
+              <PageLayout>
+                <PageHeaderSlotProvider>
+                  <PageHeader className="flex items-center gap-2">
+                    <PageHeaderSlot />
+                    <AssistantSheet isConfigured={Boolean(env.ANTHROPIC_API_KEY)} />
+                  </PageHeader>
 
-                <PageContent>{children}</PageContent>
-              </PageHeaderSlotProvider>
-            </PageLayout>
+                  <PageContent>{children}</PageContent>
+                </PageHeaderSlotProvider>
+              </PageLayout>
+            </AssistantChatProvider>
           </ResizablePanel>
         </ResizablePanelGroup>
         {drawer}

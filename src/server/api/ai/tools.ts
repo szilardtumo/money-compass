@@ -7,8 +7,9 @@ import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
 
 import { createApiContext } from '@/lib/api';
+import { Transaction } from '@/lib/types/transactions.types';
 import { formatUtcDay } from '@/lib/utils/formatters';
-import { getPeriodRange, parsePeriod } from '@/lib/utils/periods';
+import { formatPeriodParam, getPeriodRange, parsePeriod, shiftPeriod } from '@/lib/utils/periods';
 import {
   findMerchantByName,
   lockMerchants,
@@ -16,6 +17,19 @@ import {
 } from '@/server/api/merchants/categorize';
 import { apiQueries } from '@/server/api/queries';
 import { schema } from '@/server/db';
+
+function getTransactionSide(tx: Transaction): 'income' | 'spending' | 'excluded' {
+  if (tx.excluded || tx.category?.kind === 'excluded') {
+    return 'excluded';
+  }
+  if (
+    tx.category?.kind === 'income' ||
+    (!tx.category && tx.amount.mainCurrencyValue > 0 && tx.type !== 'refund')
+  ) {
+    return 'income';
+  }
+  return 'spending';
+}
 
 const CATEGORY_COLORS = [
   '#06b6d4',
@@ -75,9 +89,10 @@ export function createFinanceTools() {
           const month = day.slice(0, 7);
           const entry = byMonth.get(month) ?? { total: 0, counted: 0, income: 0, spending: 0 };
           entry.total += 1;
-          if (!tx.excluded) {
+          const side = getTransactionSide(tx);
+          if (side !== 'excluded') {
             entry.counted += 1;
-            if (tx.amount.mainCurrencyValue > 0 && tx.type !== 'refund') {
+            if (side === 'income') {
               entry.income += 1;
             } else {
               entry.spending += 1;
@@ -90,10 +105,29 @@ export function createFinanceTools() {
           }
         }
 
-        const monthlyCounts = [...byMonth.entries()]
-          .sort(([a], [b]) => a.localeCompare(b))
-          .slice(-24)
-          .map(([month, counts]) => ({ month, ...counts }));
+        // Build a contiguous calendar-month sequence up to the current month so zero-transaction months are detected
+        const currentPeriod = parsePeriod(undefined);
+        const currentMonthParam = formatPeriodParam(currentPeriod);
+        const earliestMonthParam = earliestDate.slice(0, 7);
+        const windowStartParam = formatPeriodParam(shiftPeriod(currentPeriod, -23));
+        const startMonthParam =
+          earliestMonthParam > windowStartParam ? earliestMonthParam : windowStartParam;
+
+        const monthlyCounts: {
+          month: string;
+          total: number;
+          counted: number;
+          income: number;
+          spending: number;
+        }[] = [];
+        for (let cursor = parsePeriod(startMonthParam); ; cursor = shiftPeriod(cursor, 1)) {
+          const month = formatPeriodParam(cursor);
+          if (month > currentMonthParam) {
+            break;
+          }
+          const counts = byMonth.get(month) ?? { total: 0, counted: 0, income: 0, spending: 0 };
+          monthlyCounts.push({ month, ...counts });
+        }
 
         const medianMonthlyCount = median(monthlyCounts.map((m) => m.counted));
         const sparseRecentMonths = monthlyCounts
@@ -129,8 +163,8 @@ export function createFinanceTools() {
       inputSchema: z.object({
         period: z
           .string()
-          .regex(/^\d{4}(-\d{2})?$/)
-          .describe('Period in "YYYY-MM" format for a month or "YYYY" format for a year'),
+          .regex(/^\d{4}(-(0[1-9]|1[0-2]))?$/)
+          .describe('Period in "YYYY-MM" format for a month (01-12) or "YYYY" format for a year'),
       }),
       execute: async ({ period }) => {
         const parsed = parsePeriod(period);
@@ -466,13 +500,14 @@ export function createFinanceTools() {
         });
 
         const filtered = data.filter((tx) => {
+          const txSide = getTransactionSide(tx);
           if (side === 'spending') {
-            return tx.amount.mainCurrencyValue < 0;
+            return txSide === 'spending';
           }
           if (side === 'income') {
-            return tx.amount.mainCurrencyValue > 0;
+            return txSide === 'income';
           }
-          return true;
+          return txSide !== 'excluded';
         });
 
         const byCategoryAmounts = new Map<string, number[]>();
@@ -893,22 +928,30 @@ export function createFinanceTools() {
     createTrip: tool({
       description:
         'Create a new trip and optionally assign transactions to it. Only call when the user explicitly asks or confirms.',
-      inputSchema: z.object({
-        name: z.string().trim().min(1).max(80).describe('Trip name, e.g. "Milano"'),
-        startDate: z.iso.date().describe('Start date in YYYY-MM-DD format'),
-        endDate: z.iso.date().describe('End date in YYYY-MM-DD format'),
-        categoryId: z
-          .uuid()
-          .nullable()
-          .optional()
-          .describe('Optional expense category UUID (e.g. Travel)'),
-        transactionIds: z
-          .array(z.uuid())
-          .max(200)
-          .optional()
-          .describe('Optional transaction UUIDs to assign to this trip'),
-      }),
+      inputSchema: z
+        .object({
+          name: z.string().trim().min(1).max(80).describe('Trip name, e.g. "Milano"'),
+          startDate: z.iso.date().describe('Start date in YYYY-MM-DD format'),
+          endDate: z.iso.date().describe('End date in YYYY-MM-DD format'),
+          categoryId: z
+            .uuid()
+            .nullable()
+            .optional()
+            .describe('Optional expense category UUID (e.g. Travel)'),
+          transactionIds: z
+            .array(z.uuid())
+            .max(200)
+            .optional()
+            .describe('Optional transaction UUIDs to assign to this trip'),
+        })
+        .refine((data) => data.endDate >= data.startDate, {
+          message: 'End date must be on or after start date.',
+          path: ['endDate'],
+        }),
       execute: async ({ name, startDate, endDate, categoryId, transactionIds }) => {
+        if (endDate < startDate) {
+          return { error: 'End date must be on or after start date.' };
+        }
         const { db } = await createApiContext();
         const result = await db.rls(async (tx) => {
           if (categoryId) {

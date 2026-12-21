@@ -20,10 +20,12 @@ import {
   WalletIcon,
   WrenchIcon,
 } from 'lucide-react';
-import { FormEvent, useMemo, useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
+import { useAssistantChat } from '@/app/dashboard/_components/assistant-chat-provider';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Bubble, BubbleContent } from '@/components/ui/bubble';
 import { Button } from '@/components/ui/button';
@@ -232,6 +234,27 @@ function ReasoningRow({ text, running }: { text: string; running: boolean }) {
   );
 }
 
+const MUTATION_TOOLS = new Set([
+  'categorizeMerchants',
+  'categorizeTransactions',
+  'renameMerchant',
+  'createCategory',
+  'assignTransactionsToTrip',
+  'createTrip',
+]);
+
+function getToolOutputError(output: unknown): string | null {
+  if (
+    output &&
+    typeof output === 'object' &&
+    'error' in output &&
+    typeof (output as { error: unknown }).error === 'string'
+  ) {
+    return (output as { error: string }).error;
+  }
+  return null;
+}
+
 function ToolRow({ part, streaming }: { part: ToolPart; streaming: boolean }) {
   const name = getToolName(part);
   const labels = TOOL_LABELS[name] ?? {
@@ -241,7 +264,8 @@ function ToolRow({ part, streaming }: { part: ToolPart; streaming: boolean }) {
   };
 
   if (part.state === 'output-available' || part.state === 'output-error') {
-    const failed = part.state === 'output-error';
+    const outputError = part.state === 'output-available' ? getToolOutputError(part.output) : null;
+    const failed = part.state === 'output-error' || outputError !== null;
     const hasInput =
       part.input && typeof part.input === 'object' && Object.keys(part.input).length > 0;
 
@@ -257,7 +281,9 @@ function ToolRow({ part, streaming }: { part: ToolPart; streaming: boolean }) {
         </TraceCollapsibleTrigger>
         <TraceCollapsibleContent>
           {failed ? (
-            <p className="text-destructive">{part.errorText ?? 'Tool call failed.'}</p>
+            <p className="text-destructive">
+              {outputError ?? part.errorText ?? 'Tool call failed.'}
+            </p>
           ) : (
             <pre className="max-h-56 overflow-auto rounded-md bg-muted/50 p-2 font-mono text-[11px] whitespace-pre-wrap">
               {hasInput ? `Input: ${JSON.stringify(part.input, null, 2)}\n\n` : ''}
@@ -432,15 +458,52 @@ interface FinanceChatProps {
 }
 
 export function FinanceChat({ isConfigured, embedded = false, chat }: FinanceChatProps) {
+  const router = useRouter();
+  const sharedChat = useAssistantChat();
+  const activeChat = chat ?? sharedChat ?? undefined;
   const [input, setInput] = useState('');
   const formRef = useRef<HTMLFormElement>(null);
+  const refreshedToolCallsRef = useRef<Set<string>>(new Set());
   const transport = useMemo(() => new DefaultChatTransport({ api: '/api/chat' }), []);
-  const { messages, sendMessage, setMessages, status, stop, error } = useChat(
-    chat ? { chat } : { transport },
+  const { messages, sendMessage, setMessages, status, stop, error, clearError } = useChat(
+    activeChat ? { chat: activeChat } : { transport },
   );
+
+  // Refresh the active dashboard route whenever a mutation tool succeeds
+  useEffect(() => {
+    let shouldRefresh = false;
+    for (const message of messages) {
+      if (message.role !== 'assistant') {
+        continue;
+      }
+      for (const part of message.parts) {
+        if (!isToolPart(part) || part.state !== 'output-available') {
+          continue;
+        }
+        const toolName = getToolName(part);
+        if (!MUTATION_TOOLS.has(toolName) || getToolOutputError(part.output) !== null) {
+          continue;
+        }
+        const callKey = part.toolCallId ?? `${message.id}:${toolName}`;
+        if (!refreshedToolCallsRef.current.has(callKey)) {
+          refreshedToolCallsRef.current.add(callKey);
+          shouldRefresh = true;
+        }
+      }
+    }
+    if (shouldRefresh) {
+      router.refresh();
+    }
+  }, [messages, router]);
 
   const busy = status === 'submitted' || status === 'streaming';
   const canSend = input.trim().length > 0 && isConfigured && !busy;
+
+  const resetChat = () => {
+    stop();
+    setMessages([]);
+    clearError();
+  };
 
   const submitPrompt = (text: string) => {
     const trimmed = text.trim();
@@ -464,15 +527,7 @@ export function FinanceChat({ isConfigured, embedded = false, chat }: FinanceCha
         <PageHeaderSlotContent>
           <PageHeaderTitle>Assistant</PageHeaderTitle>
           {messages.length > 0 && (
-            <Button
-              variant="outline"
-              size="sm"
-              icon={RotateCcwIcon}
-              onClick={() => {
-                stop();
-                setMessages([]);
-              }}
-            >
+            <Button variant="outline" size="sm" icon={RotateCcwIcon} onClick={resetChat}>
               New chat
             </Button>
           )}
@@ -492,10 +547,7 @@ export function FinanceChat({ isConfigured, embedded = false, chat }: FinanceCha
               size="sm"
               icon={RotateCcwIcon}
               className="h-7 px-2 text-xs text-muted-foreground"
-              onClick={() => {
-                stop();
-                setMessages([]);
-              }}
+              onClick={resetChat}
             >
               New chat
             </Button>
@@ -633,6 +685,9 @@ export function FinanceChat({ isConfigured, embedded = false, chat }: FinanceCha
               aria-label="Message"
               className="min-h-14"
               onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing) {
+                  return;
+                }
                 if (event.key === 'Enter' && !event.shiftKey) {
                   event.preventDefault();
                   formRef.current?.requestSubmit();

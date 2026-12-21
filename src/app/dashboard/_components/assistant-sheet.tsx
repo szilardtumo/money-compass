@@ -1,7 +1,5 @@
 'use client';
 
-import { Chat } from '@ai-sdk/react';
-import { DefaultChatTransport, UIMessage } from 'ai';
 import { Maximize2Icon, SparklesIcon } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
@@ -30,12 +28,6 @@ interface AssistantSheetProps {
 export function AssistantSheet({ isConfigured }: AssistantSheetProps) {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
-  const [chat] = useState(
-    () =>
-      new Chat<UIMessage>({
-        transport: new DefaultChatTransport({ api: '/api/chat' }),
-      }),
-  );
 
   if (pathname === '/dashboard/assistant') {
     return null;
@@ -87,7 +79,7 @@ export function AssistantSheet({ isConfigured }: AssistantSheetProps) {
         </SheetHeader>
 
         <div className="min-h-0 flex-1 p-4">
-          <FinanceChat isConfigured={isConfigured} embedded chat={chat} />
+          <FinanceChat isConfigured={isConfigured} embedded />
         </div>
       </SheetContent>
     </Sheet>
