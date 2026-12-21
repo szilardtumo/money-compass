@@ -3,7 +3,9 @@ import { NavigationProgressProvider } from '@/components/navigation-progress';
 import { PageHeaderSlot, PageHeaderSlotProvider } from '@/components/ui/page-header-slot';
 import { PageContent, PageHeader, PageLayout } from '@/components/ui/page-layout';
 import { ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable';
+import { env } from '@/lib/env';
 
+import { AssistantSheet } from './_components/assistant-sheet';
 import { Navbar } from './_components/navbar';
 
 export default function DashboardLayout({ children, drawer }: LayoutProps<'/dashboard'>) {
@@ -18,8 +20,9 @@ export default function DashboardLayout({ children, drawer }: LayoutProps<'/dash
           <ResizablePanel id="main-panel" defaultSize="80%">
             <PageLayout>
               <PageHeaderSlotProvider>
-                <PageHeader>
+                <PageHeader className="flex items-center gap-2">
                   <PageHeaderSlot />
+                  <AssistantSheet isConfigured={Boolean(env.ANTHROPIC_API_KEY)} />
                 </PageHeader>
 
                 <PageContent>{children}</PageContent>

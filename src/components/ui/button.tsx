@@ -26,6 +26,7 @@ const buttonVariants = cva(
         sm: 'h-8 rounded-md px-3 has-[>svg]:px-2.5',
         lg: 'h-10 rounded-md px-6 has-[>svg]:px-4',
         icon: 'size-9',
+        'icon-sm': 'size-8',
         card: 'w-32 p-4 flex-col justify-center gap-3 whitespace-normal text-balance rounded-md',
       },
     },
@@ -44,6 +45,7 @@ const iconVariants = cva('shrink-0', {
       sm: 'size-3.5',
       lg: 'size-4',
       icon: 'size-4 ml-0 mr-0',
+      'icon-sm': 'size-4 ml-0 mr-0',
       card: 'size-4',
     },
     iconAnimation: {

@@ -36,7 +36,7 @@ const PageHeaderSlot = () => {
 
   return (
     <div
-      className="flex items-center justify-between w-full h-full"
+      className="flex h-full min-w-0 flex-1 items-center justify-between gap-2"
       ref={(node) => {
         setContainer(node);
       }}
