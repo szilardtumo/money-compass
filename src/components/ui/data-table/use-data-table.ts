@@ -26,7 +26,31 @@ import {
   tableFeatures,
   useTable,
 } from '@tanstack/react-table';
+import { endOfDay, startOfDay } from 'date-fns';
 import { Dispatch, SetStateAction, useState } from 'react';
+import { DateRange } from 'react-day-picker';
+
+function filterFn_dateRange(
+  row: { getValue: (columnId: string) => unknown },
+  columnId: string,
+  value: DateRange | undefined,
+) {
+  if (!value?.from && !value?.to) {
+    return true;
+  }
+  const raw = row.getValue(columnId);
+  if (!(raw instanceof Date) && typeof raw !== 'string') {
+    return false;
+  }
+  const date = raw instanceof Date ? raw : new Date(raw);
+  if (value.from && date < startOfDay(value.from)) {
+    return false;
+  }
+  if (value.to && date > endOfDay(value.to)) {
+    return false;
+  }
+  return true;
+}
 
 export const dataTableFeatures = tableFeatures({
   columnFilteringFeature,
@@ -41,7 +65,7 @@ export const dataTableFeatures = tableFeatures({
   facetedUniqueValues: createFacetedUniqueValues(),
   sortedRowModel: createSortedRowModel(),
   paginatedRowModel: createPaginatedRowModel(),
-  filterFns: { arrHas: filterFn_arrHas },
+  filterFns: { arrHas: filterFn_arrHas, dateRange: filterFn_dateRange },
   // The sort functions that 'auto' sorting picks from
   sortFns: { alphanumeric: sortFn_alphanumeric, datetime: sortFn_datetime, text: sortFn_text },
   columnMeta: metaHelper<{ align: 'left' | 'center' | 'right' }>(),

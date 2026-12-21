@@ -1,3 +1,4 @@
+export { DataTableDateRangeFilter } from './data-table-date-range-filter';
 export { DataTableFilter } from './data-table-filter';
 export { DataTableGlobalFilter } from './data-table-global-filter';
 export { DataTableResetFilters } from './data-table-reset-filters';

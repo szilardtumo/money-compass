@@ -37,7 +37,7 @@ export function DataTable<TData extends RowData>({
           {table.getHeaderGroups().map((headerGroup) => (
             <TableRow key={headerGroup.id}>
               {enableRowSelection && (
-                <TableHead>
+                <TableHead className="w-8">
                   <Checkbox
                     checked={
                       table.getIsAllPageRowsSelected() ||
@@ -59,7 +59,7 @@ export function DataTable<TData extends RowData>({
                   >
                     {header.isPlaceholder ? null : header.column.getCanSort() ? (
                       <Toggle
-                        className="flex items-center gap-1 px-3 -mx-3"
+                        className="flex items-center gap-1 px-2 -mx-2"
                         pressed={!!header.column.getIsSorted()}
                         onPressedChange={() => header.column.toggleSorting()}
                       >

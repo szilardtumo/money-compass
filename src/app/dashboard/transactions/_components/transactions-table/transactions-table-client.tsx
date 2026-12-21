@@ -15,6 +15,7 @@ import { AccountIcon } from '@/components/ui/account-avatar';
 import { Button } from '@/components/ui/button';
 import {
   DataTable,
+  DataTableDateRangeFilter,
   DataTableFilter,
   DataTableGlobalFilter,
   DataTablePagination,
@@ -37,6 +38,7 @@ const staticColumns = [
   columnHelper.accessor((row) => new Date(row.startedDate), {
     id: 'date',
     header: 'Date',
+    filterFn: 'dateRange',
     cell: ({ row }) => (
       <div className="whitespace-nowrap">
         <p>{formatDay(row.original.startedDate)}</p>
@@ -224,8 +226,9 @@ export function TransactionsTableClient({
 
   return (
     <div className="space-y-2">
-      <div className="flex flex-col gap-2 sm:flex-row">
+      <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
         <DataTableGlobalFilter table={table} className="sm:w-[200px]" />
+        <DataTableDateRangeFilter table={table} columnId="date" title="Date" />
         <DataTableFilter
           table={table}
           columnId="account"

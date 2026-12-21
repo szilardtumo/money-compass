@@ -114,8 +114,8 @@ export const getTransactions = createApiQuery<
     countedInAnalytics?: boolean;
     /** The page number to fetch */
     page?: number;
-    /** The number of transactions per page */
-    pageSize?: number;
+    /** The number of transactions per page, or null for all */
+    pageSize?: number | null;
   } | void,
   Paginated<Transaction>
 >(
@@ -142,7 +142,7 @@ export const getTransactions = createApiQuery<
 
     // Set up the database query
     const query = db.rls(async (tx) => {
-      const rows = await joinCategory(
+      const baseQuery = joinCategory(
         tx
           .select({
             transaction: schema.transactions,
@@ -192,9 +192,11 @@ export const getTransactions = createApiQuery<
             countedInAnalytics ? sql`${analyticsSide} <> 'excluded'` : undefined,
           ),
         )
-        .orderBy(desc(schema.transactions.startedDate), desc(schema.transactions.sequence))
-        .offset(page * pageSize)
-        .limit(pageSize);
+        .orderBy(desc(schema.transactions.startedDate), desc(schema.transactions.sequence));
+
+      const rows = await (pageSize === null
+        ? baseQuery
+        : baseQuery.offset(page * pageSize).limit(pageSize));
 
       // The size of the merchants, for "All 107 from Lidl" in the category picker
       const merchantIds = [...new Set(rows.flatMap((row) => row.merchant?.id ?? []))];
@@ -244,7 +246,7 @@ export const getTransactions = createApiQuery<
         ),
       ),
       page,
-      pageSize,
+      pageSize: pageSize ?? data.length,
     };
   },
 );
