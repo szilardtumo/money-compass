@@ -19,9 +19,9 @@ import { Category, CategoryMerchant, CategoryWithStats } from '@/lib/types/categ
 import { getChartMonths, getPeriodRange, parsePeriod } from '@/lib/utils/periods';
 import { schema } from '@/server/db';
 
-import { categoryColumns, joinCategory, transactionDay } from './joins';
 import { getTotals } from '../analytics/queries';
 import { getMainCurrencyWithConverter } from '../currencies/queries';
+import { categoryColumns, joinCategory, transactionDay } from './joins';
 
 const t = schema.transactions;
 

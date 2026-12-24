@@ -13,8 +13,8 @@ import {
 } from '@/lib/validation/categories';
 import { DbTx, schema } from '@/server/db';
 
-import { findMerchantByName, lockMerchants, mergeMerchant } from './categorize';
 import { renameMerchantInTx, setMerchantsCategoryInTx } from '../mutations';
+import { findMerchantByName, lockMerchants, mergeMerchant } from './categorize';
 
 const m = schema.merchants;
 

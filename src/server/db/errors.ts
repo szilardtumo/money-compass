@@ -1,7 +1,7 @@
-import pg from 'postgres';
+import { PostgresError } from 'postgres';
 
-export const isPostgresError = (error: unknown): error is pg.PostgresError => {
-  return !!(error as pg.PostgresError).schema_name;
+export const isPostgresError = (error: unknown): error is PostgresError => {
+  return error instanceof PostgresError;
 };
 
 export const isUniqueConstraintError = (error: unknown) => {

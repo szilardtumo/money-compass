@@ -3,8 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fetchFlexStatement, FlexStatement, IbkrFlexError } from '@/lib/ibkr-flex';
 import type { DbTx } from '@/server/db';
 
-import { getIbkrIdentificationHash, ibkrFlexProvider } from './ibkr-flex';
 import type { LinkedIntegrationAccount } from '../providers';
+import { getIbkrIdentificationHash, ibkrFlexProvider } from './ibkr-flex';
 
 vi.mock('server-only', () => ({}));
 vi.mock('@/lib/env', () => ({ env: {} }));

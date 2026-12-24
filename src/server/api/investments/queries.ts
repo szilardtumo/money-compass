@@ -11,6 +11,9 @@ import { groupBy } from '@/lib/utils/group-by';
 import { sumBy } from '@/lib/utils/sum-by';
 import { schema } from '@/server/db';
 
+import { getAccounts } from '../accounts/queries';
+import { transactionDay } from '../categories/joins';
+import { getMainCurrencyWithConverter, getMainCurrencyWithMapper } from '../currencies/queries';
 import {
   adjustCloseForSplits,
   BrokerSubaccount,
@@ -31,9 +34,6 @@ import {
   toPortfolioHistory,
 } from './overview';
 import { getInvestmentEntries, selectCloses, selectLatestCloses } from './valuation';
-import { getAccounts } from '../accounts/queries';
-import { transactionDay } from '../categories/joins';
-import { getMainCurrencyWithConverter, getMainCurrencyWithMapper } from '../currencies/queries';
 
 /**
  * Returns the subaccounts of the investment accounts that have broker transactions, with those

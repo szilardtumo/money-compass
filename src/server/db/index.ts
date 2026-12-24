@@ -2,7 +2,7 @@ import 'server-only';
 
 import { sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/postgres-js';
-import postgres from 'postgres';
+import postgres, { type Sql } from 'postgres';
 import { cache } from 'react';
 
 import { AuthenticationError } from '@/lib/api/errors';
@@ -12,7 +12,7 @@ import { getSupabaseClaims, SupabaseClaims } from '@/lib/supabase/server';
 import * as schema from './schema';
 
 declare global {
-  var postgresClient: postgres.Sql | undefined;
+  var postgresClient: Sql | undefined;
 }
 
 // Only the connection outlives hot reloads in development. Drizzle is rebuilt, so it sees schema changes.

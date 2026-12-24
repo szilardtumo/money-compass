@@ -9,6 +9,7 @@ import { fetchFlexStatement, FlexStatement, IbkrFlexError } from '@/lib/ibkr-fle
 import { formatUtcDay } from '@/lib/utils/formatters';
 import { schema } from '@/server/db';
 
+import type { ProviderEntry } from '../providers';
 import {
   getSecurityKey,
   importBrokerEntries,
@@ -16,7 +17,6 @@ import {
   reconcilePositions,
   upsertSecurities,
 } from './broker';
-import type { ProviderEntry } from '../providers';
 
 export interface IbkrCredentials {
   token: string;

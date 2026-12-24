@@ -19,9 +19,7 @@ jobs:
       SUPABASE_AUTH_EXTERNAL_GITHUB_SECRET: 'never'
     steps:
       - uses: actions/checkout@v7
-      - uses: supabase/setup-cli@v1
+      - uses: supabase/setup-cli@v3
         with:
-          # Without a version, setup-cli@v1 installs 2.20.3, which can't parse config.toml
-          version: 2.121.0
-      - run: supabase link --project-ref $PROJECT_ID
-      - run: supabase db push
+          version: 3.8.0
+      - run: supabase db push --remote=$PROJECT_ID --yes

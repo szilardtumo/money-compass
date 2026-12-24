@@ -8,9 +8,9 @@ import { UserError } from '@/lib/api/errors';
 import { IntegrationAccount } from '@/lib/types/integrations.types';
 import { DbClient, DbTx, schema } from '@/server/db';
 
-import { integrationProviders, ProviderEntry } from './providers';
 import { updateSecurityPrices } from '../investments/prices';
 import { revalueSubaccount } from '../investments/valuation';
+import { integrationProviders, ProviderEntry } from './providers';
 
 /**
  * Inserts a correction, so the subaccount's balance ends at `target` once the `pending` amount of the

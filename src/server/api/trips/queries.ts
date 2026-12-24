@@ -24,11 +24,11 @@ import { Transaction } from '@/lib/types/transactions.types';
 import { Trip, TripSuggestion } from '@/lib/types/trips.types';
 import { schema } from '@/server/db';
 
-import { askTripPlace } from './place';
 import { analyticsSide, categoryColumns, joinCategory, transactionDay } from '../categories/joins';
 import { getMainCurrencyWithConverter } from '../currencies/queries';
 import { isCardTransaction } from '../merchants/categorize';
 import { getTransactions } from '../transactions/queries';
+import { askTripPlace } from './place';
 
 const t = schema.transactions;
 // The category without the trip: the transaction's own, else its merchant's

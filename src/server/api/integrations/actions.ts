@@ -22,14 +22,14 @@ import {
 } from '@/lib/validation/integrations';
 import { DbTx, schema } from '@/server/db';
 
+import { getCurrencies } from '../currencies/queries';
+import { enrichMerchants } from '../merchants/categorize';
 import { AUTH_COOKIE, CALLBACK_PATH } from './auth';
 import { integrationProviders } from './providers';
 import { IbkrCredentials, getIbkrIdentificationHash } from './providers/ibkr-flex';
 import { importKincstarAccount } from './providers/kincstar';
 import { getInstitutions } from './queries';
 import { getTodaySyncCount, syncAccount } from './sync';
-import { getCurrencies } from '../currencies/queries';
-import { enrichMerchants } from '../merchants/categorize';
 
 /**
  * Starts connecting a bank, or renewing the access of an integration.
