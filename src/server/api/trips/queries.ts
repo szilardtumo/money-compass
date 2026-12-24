@@ -41,48 +41,48 @@ export const getTrips = createApiQuery<void, Trip[]>(async () => {
   'use cache: private';
   const { db } = await createApiContext();
 
-  const [trips, rows, { convert }] = await Promise.all([
+  const [[trips, rows], { convert }] = await Promise.all([
     db.rls((tx) =>
-      tx
-        .select({
-          id: schema.trips.id,
-          name: schema.trips.name,
-          category: categoryColumns,
-          startDate: schema.trips.startDate,
-          endDate: schema.trips.endDate,
-        })
-        .from(schema.trips)
-        .leftJoin(schema.categories, eq(schema.categories.id, schema.trips.categoryId))
-        .orderBy(desc(schema.trips.startDate), desc(schema.trips.createdAt)),
-    ),
-    db.rls((tx) =>
-      joinCategory(
+      Promise.all([
         tx
           .select({
-            tripId: t.tripId,
-            side: analyticsSide.as('side'),
-            baseCategory: {
-              id: baseCategory.id,
-              name: baseCategory.name,
-              kind: baseCategory.kind,
-              icon: baseCategory.icon,
-              color: baseCategory.color,
-            },
-            currency: schema.subaccounts.currency,
-            day: transactionDay.as('day'),
-            amount: sum(t.amount).mapWith(Number),
-            transactionCount: sql<number>`count(*)`.mapWith(Number),
+            id: schema.trips.id,
+            name: schema.trips.name,
+            category: categoryColumns,
+            startDate: schema.trips.startDate,
+            endDate: schema.trips.endDate,
           })
-          .from(t)
-          .innerJoin(schema.subaccounts, eq(schema.subaccounts.id, t.subaccountId))
-          .$dynamic(),
-      )
-        .leftJoin(
-          baseCategory,
-          eq(baseCategory.id, sql`coalesce(${t.categoryId}, ${schema.merchants.categoryId})`),
+          .from(schema.trips)
+          .leftJoin(schema.categories, eq(schema.categories.id, schema.trips.categoryId))
+          .orderBy(desc(schema.trips.startDate), desc(schema.trips.createdAt)),
+        joinCategory(
+          tx
+            .select({
+              tripId: t.tripId,
+              side: analyticsSide.as('side'),
+              baseCategory: {
+                id: baseCategory.id,
+                name: baseCategory.name,
+                kind: baseCategory.kind,
+                icon: baseCategory.icon,
+                color: baseCategory.color,
+              },
+              currency: schema.subaccounts.currency,
+              day: transactionDay.as('day'),
+              amount: sum(t.amount).mapWith(Number),
+              transactionCount: sql<number>`count(*)`.mapWith(Number),
+            })
+            .from(t)
+            .innerJoin(schema.subaccounts, eq(schema.subaccounts.id, t.subaccountId))
+            .$dynamic(),
         )
-        .where(isNotNull(t.tripId))
-        .groupBy(t.tripId, sql`side`, baseCategory.id, schema.subaccounts.currency, sql`day`),
+          .leftJoin(
+            baseCategory,
+            eq(baseCategory.id, sql`coalesce(${t.categoryId}, ${schema.merchants.categoryId})`),
+          )
+          .where(isNotNull(t.tripId))
+          .groupBy(t.tripId, sql`side`, baseCategory.id, schema.subaccounts.currency, sql`day`),
+      ]),
     ),
     getMainCurrencyWithConverter(),
   ]);

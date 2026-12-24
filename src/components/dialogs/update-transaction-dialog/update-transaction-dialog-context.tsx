@@ -4,7 +4,7 @@ import { ComponentProps } from 'react';
 
 import { createDialogContext } from '@/lib/create-dialog-context';
 
-import type { UpdateTransactionForm } from './update-transaction-form';
+import type { UpdateTransactionForm } from '../transaction-form';
 
 type DefaultValues = ComponentProps<typeof UpdateTransactionForm>['defaultValues'] & {
   currency: string;

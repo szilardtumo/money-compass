@@ -58,7 +58,7 @@ export async function fetchDailyCloses(
   });
   const response = await fetch(
     `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(quoteSymbol)}?${params}`,
-    { headers: { 'User-Agent': 'Mozilla/5.0' } },
+    { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(15_000) },
   );
   if (!response.ok && response.status !== 404) {
     throw new Error(`Yahoo answered ${response.status} for ${quoteSymbol}.`);

@@ -21,9 +21,15 @@ export function DialogsProvider({ children }: { children: React.ReactNode }) {
               {children}
               <Suspense fallback={null}>
                 <CreateAccountDialog />
+              </Suspense>
+              <Suspense fallback={null}>
                 <UpdateAccountDialog />
+              </Suspense>
+              <Suspense fallback={null}>
                 <CreateTransactionDialog />
-                <UpdateTransactionDialog />
+              </Suspense>
+              <UpdateTransactionDialog />
+              <Suspense fallback={null}>
                 <AddToTripDialog />
               </Suspense>
             </AddToTripDialogProvider>

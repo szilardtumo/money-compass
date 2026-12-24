@@ -2,7 +2,7 @@ import { eq } from 'drizzle-orm';
 import { revalidatePath } from 'next/cache';
 import type { NextRequest } from 'next/server';
 
-import { env } from '@/lib/env';
+import { isValidCronRequest } from '@/lib/api/cron';
 import { updateSecurityPrices } from '@/server/api/investments/prices';
 import { revalueSubaccount } from '@/server/api/investments/valuation';
 import { getAdminDb, schema } from '@/server/db';
@@ -11,8 +11,7 @@ import { getAdminDb, schema } from '@/server/db';
 export const maxDuration = 300;
 
 export async function GET(request: NextRequest) {
-  const authHeader = request.headers.get('authorization');
-  if (authHeader !== `Bearer ${env.CRON_SECRET}`) {
+  if (!isValidCronRequest(request)) {
     return Response.json({ success: false, error: 'Unauthorized' }, { status: 401 });
   }
 

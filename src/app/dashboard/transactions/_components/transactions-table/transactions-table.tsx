@@ -5,7 +5,7 @@ import { TransactionsTableClient } from './transactions-table-client';
 export async function TransactionsTable() {
   const [accounts, transactions, categories] = await Promise.all([
     apiQueries.accounts.getAccounts(),
-    apiQueries.transactions.getTransactions({ pageSize: null }),
+    apiQueries.transactions.getTransactions({ pageSize: null, includeBalance: true }),
     apiQueries.categories.getCategories(),
   ]);
 

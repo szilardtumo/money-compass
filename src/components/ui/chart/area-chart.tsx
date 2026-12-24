@@ -200,7 +200,7 @@ const AreaChart = <TPayload extends Record<string, unknown>>(props: AreaChartPro
           interval={startEndOnly ? 'preserveStartEnd' : intervalType}
           tick={{ transform: 'translate(0, 6)' }}
           ticks={
-            startEndOnly
+            startEndOnly && data.length > 0
               ? [String(data[0][index]), String(data[data.length - 1][index])]
               : undefined
           }

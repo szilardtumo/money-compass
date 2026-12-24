@@ -1,7 +1,7 @@
 import 'server-only';
 
 import { min } from 'date-fns';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, min as sqlMin, ne, sql } from 'drizzle-orm';
 
 import { reducePortfolio } from '@/lib/investments/portfolio';
 import { sumBy } from '@/lib/utils/sum-by';
@@ -102,31 +102,62 @@ export async function importBrokerEntries(
     /** The broker's cash at the end of the entries */
     cash: number;
     broker: string;
+    /** Replace prior integration balance corrections when backfilling older history */
+    replacePriorCorrections?: boolean;
   },
 ) {
-  const { subaccountId, userId, entries, securityIds } = params;
+  const { subaccountId, userId, entries, securityIds, replacePriorCorrections } = params;
   const refs = entries.map((entry) => entry.externalRef);
   const known = new Set(
-    (
-      await tx
-        .select({ externalRef: schema.transactions.externalRef })
-        .from(schema.transactions)
-        .where(
-          and(
-            eq(schema.transactions.subaccountId, subaccountId),
-            inArray(schema.transactions.externalRef, refs),
-          ),
-        )
-    ).map((row) => row.externalRef),
+    refs.length
+      ? (
+          await tx
+            .select({ externalRef: schema.transactions.externalRef })
+            .from(schema.transactions)
+            .where(
+              and(
+                eq(schema.transactions.subaccountId, subaccountId),
+                inArray(schema.transactions.externalRef, refs),
+              ),
+            )
+        ).map((row) => row.externalRef)
+      : [],
   );
   const imported = entries.filter((entry) => !known.has(entry.externalRef));
+
+  // When an IBKR backfill brings older windows, remove prior integration opening corrections and
+  // place the single replacement opening balance at the earliest date across existing + imported rows.
+  let correctionDate = imported.length ? min(imported.map((entry) => entry.date)) : new Date();
+  if (replacePriorCorrections && imported.length) {
+    await tx
+      .delete(schema.transactions)
+      .where(
+        and(
+          eq(schema.transactions.subaccountId, subaccountId),
+          eq(schema.transactions.type, 'correction'),
+          eq(schema.transactions.dataSource, 'integration'),
+        ),
+      );
+    const [earliestExisting] = await tx
+      .select({ date: sqlMin(schema.transactions.startedDate) })
+      .from(schema.transactions)
+      .where(
+        and(
+          eq(schema.transactions.subaccountId, subaccountId),
+          ne(schema.transactions.type, 'correction'),
+        ),
+      );
+    if (earliestExisting?.date && earliestExisting.date < correctionDate) {
+      correctionDate = earliestExisting.date;
+    }
+  }
 
   const correctionAmount = await insertBalanceCorrection(tx, {
     subaccountId,
     userId,
     target: params.cash,
     pending: sumBy(imported, (entry) => entry.amount),
-    date: imported.length ? min(imported.map((entry) => entry.date)) : new Date(),
+    date: correctionDate,
     description: `Balance correction from ${params.broker} sync`,
   });
 

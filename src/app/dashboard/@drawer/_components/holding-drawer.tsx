@@ -123,15 +123,9 @@ async function HoldingTransactions({
   accounts: Account[];
   categories: Category[];
 }) {
-  const transactionIds = new Set(holding.transactionIds);
   const { data } = await apiQueries.transactions.getTransactions({
-    subaccountIds: holding.subaccountIds,
-    pageSize: 10_000,
+    ids: holding.transactionIds,
+    pageSize: null,
   });
-  return (
-    <TransactionDayList
-      transactions={data.filter((transaction) => transactionIds.has(transaction.id))}
-      {...props}
-    />
-  );
+  return <TransactionDayList transactions={data} {...props} />;
 }

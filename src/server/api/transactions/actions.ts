@@ -1,6 +1,6 @@
 'use server';
 
-import { isBefore, max } from 'date-fns';
+import { addDays, isBefore, max } from 'date-fns';
 import { eq, inArray } from 'drizzle-orm';
 import { revalidatePath } from 'next/cache';
 import { after } from 'next/server';
@@ -19,14 +19,15 @@ import {
   updateTransactionSchema,
 } from '@/lib/validation/transactions';
 import { revalueSubaccount } from '@/server/api/investments/valuation';
-import { apiQueries } from '@/server/api/queries';
-import { schema } from '@/server/db';
+import { DbClient, schema } from '@/server/db';
 
 import { assignMerchants } from '../merchants/categorize';
+import { setTransactionsCategoryInTx } from '../mutations';
 
 export const createTransaction = authenticatedActionClient
   .inputSchema(createTransactionSchema)
   .action(async ({ parsedInput: params, ctx }) => {
+    const merchantKey = getMerchantKey(params);
     await ctx.db.rls(async (tx) => {
       await tx.insert(schema.transactions).values({
         type: params.type,
@@ -35,9 +36,11 @@ export const createTransaction = authenticatedActionClient
         startedDate: params.date,
         completedDate: params.date,
         description: params.description,
-        merchantKey: getMerchantKey(params),
+        merchantKey,
       });
-      await assignMerchants(tx, ctx.userId);
+      if (merchantKey) {
+        await assignMerchants(tx, ctx.userId);
+      }
     });
 
     revalidatePath('/dashboard', 'layout');
@@ -46,54 +49,78 @@ export const createTransaction = authenticatedActionClient
 export const updateBalances = authenticatedActionClient
   .inputSchema(updateBalancesSchema)
   .action(async ({ parsedInput: { balances, description, date }, ctx }) => {
-    const subaccountBalances = await apiQueries.accounts.getSubaccountBalances();
-    const now = new Date();
-
-    // Create the transactions for each subaccount
-    const newTransactions = Object.entries(balances)
-      .map(([subaccountId, balance]) => ({
-        subaccountId,
-        amount: balance - (subaccountBalances[subaccountId]?.cash ?? 0),
-        type: 'correction' as const,
-        description,
-        startedDate: date ?? now,
-        completedDate: date ?? now,
-      }))
-      // Filter out transactions for subaccounts with no changes
-      .filter((transaction) => transaction.amount !== 0);
-
-    // Check if any transaction date is before the latest transaction date for the subaccount
-    if (
-      newTransactions.some(
-        (transaction) =>
-          subaccountBalances[transaction.subaccountId]?.lastTransactionDate &&
-          isBefore(
-            transaction.startedDate,
-            subaccountBalances[transaction.subaccountId].lastTransactionDate,
-          ),
-      )
-    ) {
-      const earliestDate = max(
-        newTransactions.map(
-          (transaction) => subaccountBalances[transaction.subaccountId]?.lastTransactionDate,
-        ),
-      );
-
-      returnValidationErrors(updateBalancesSchema, {
-        date: {
-          _errors: [
-            `The transaction date can't be before the latest already existing ` +
-              `transaction from the updated subaccounts. Earliest possible date is: ` +
-              `${formatDate(earliestDate)}`,
-          ],
-        },
-      });
+    const subaccountIds = Object.keys(balances);
+    if (!subaccountIds.length) {
+      return;
     }
 
+    const now = new Date();
+
     await ctx.db.rls(async (tx) => {
-      if (newTransactions.length > 0) {
-        await tx.insert(schema.transactions).values(newTransactions);
+      const currentRows = await tx
+        .select({
+          subaccountId: schema.balances.subaccountId,
+          cash: schema.balances.balance,
+          lastTransactionDate: schema.balances.lastTransactionDate,
+        })
+        .from(schema.balances)
+        .where(inArray(schema.balances.subaccountId, subaccountIds));
+      const balancesById = new Map(currentRows.map((row) => [row.subaccountId, row]));
+
+      const candidateTransactions = Object.entries(balances)
+        .map(([subaccountId, balance]) => ({
+          subaccountId,
+          amount: balance - (balancesById.get(subaccountId)?.cash ?? 0),
+          lastTransactionDate: balancesById.get(subaccountId)?.lastTransactionDate,
+        }))
+        .filter((transaction) => transaction.amount !== 0);
+
+      if (!candidateTransactions.length) {
+        return;
       }
+
+      const targetDate = date ?? now;
+      // Cover the full 24h calendar day starting at client-midnight targetDate across any timezone
+      const targetWindowEnd = addDays(targetDate, 1);
+      if (
+        candidateTransactions.some(
+          (transaction) =>
+            transaction.lastTransactionDate &&
+            !isBefore(transaction.lastTransactionDate, targetWindowEnd),
+        )
+      ) {
+        const latestDates = candidateTransactions.flatMap((transaction) =>
+          transaction.lastTransactionDate ? [transaction.lastTransactionDate] : [],
+        );
+        const earliestDate = max(latestDates);
+
+        returnValidationErrors(updateBalancesSchema, {
+          date: {
+            _errors: [
+              `The transaction date can't be before the latest already existing ` +
+                `transaction from the updated subaccounts. Earliest possible date is: ` +
+                `${formatDate(earliestDate)}`,
+            ],
+          },
+        });
+      }
+
+      await tx.insert(schema.transactions).values(
+        candidateTransactions.map(({ subaccountId, amount, lastTransactionDate }) => {
+          const startedDate =
+            lastTransactionDate && isBefore(targetDate, lastTransactionDate)
+              ? lastTransactionDate
+              : targetDate;
+          return {
+            subaccountId,
+            amount,
+            type: 'correction' as const,
+            description,
+            startedDate,
+            completedDate: startedDate,
+          };
+        }),
+      );
     });
 
     revalidatePath('/dashboard', 'layout');
@@ -152,37 +179,45 @@ export const updateTransaction = authenticatedActionClient
           ...(merchantKey !== transaction.merchantKey && { merchantId: null }),
         })
         .where(eq(schema.transactions.id, params.id));
-      await assignMerchants(tx, ctx.userId);
+      if (merchantKey && merchantKey !== transaction.merchantKey) {
+        await assignMerchants(tx, ctx.userId);
+      }
     });
 
     revalidatePath('/dashboard', 'layout');
   });
+
+async function _deleteTransactions(db: DbClient, transactionIds: string[]) {
+  const traded = await db.rls(async (tx) => {
+    const rows = await tx
+      .selectDistinct({ subaccountId: schema.transactions.subaccountId })
+      .from(schema.transactions)
+      .innerJoin(
+        schema.investmentTrades,
+        eq(schema.investmentTrades.transactionId, schema.transactions.id),
+      )
+      .where(inArray(schema.transactions.id, transactionIds));
+    await tx.delete(schema.transactions).where(inArray(schema.transactions.id, transactionIds));
+    return rows;
+  });
+
+  // The valuations come from the trades
+  if (traded.length) {
+    after(() => Promise.all(traded.map(({ subaccountId }) => revalueSubaccount(subaccountId))));
+  }
+  revalidatePath('/dashboard', 'layout');
+}
 
 export const deleteTransactions = authenticatedActionClient
   .inputSchema(deleteTransactionsSchema)
   .action(async ({ parsedInput: { transactionIds }, ctx }) => {
-    const traded = await ctx.db.rls(async (tx) => {
-      const rows = await tx
-        .selectDistinct({ subaccountId: schema.transactions.subaccountId })
-        .from(schema.transactions)
-        .innerJoin(
-          schema.investmentTrades,
-          eq(schema.investmentTrades.transactionId, schema.transactions.id),
-        )
-        .where(inArray(schema.transactions.id, transactionIds));
-      await tx.delete(schema.transactions).where(inArray(schema.transactions.id, transactionIds));
-      return rows;
-    });
-
-    // The valuations come from the trades
-    after(() => Promise.all(traded.map(({ subaccountId }) => revalueSubaccount(subaccountId))));
-    revalidatePath('/dashboard', 'layout');
+    await _deleteTransactions(ctx.db, transactionIds);
   });
 
 export const deleteTransaction = authenticatedActionClient
   .inputSchema(z.uuid())
-  .action(async ({ parsedInput: transactionId }) => {
-    await deleteTransactions({ transactionIds: [transactionId] });
+  .action(async ({ parsedInput: transactionId, ctx }) => {
+    await _deleteTransactions(ctx.db, [transactionId]);
   });
 
 /**
@@ -190,13 +225,8 @@ export const deleteTransaction = authenticatedActionClient
  */
 export const setTransactionCategory = authenticatedActionClient
   .inputSchema(setTransactionCategorySchema)
-  .action(async ({ parsedInput: { transactionIds, categoryId }, ctx }) => {
-    await ctx.db.rls((tx) =>
-      tx
-        .update(schema.transactions)
-        .set({ categoryId })
-        .where(inArray(schema.transactions.id, transactionIds)),
-    );
+  .action(async ({ parsedInput, ctx }) => {
+    await ctx.db.rls((tx) => setTransactionsCategoryInTx(tx, parsedInput));
 
     revalidatePath('/dashboard', 'layout');
   });

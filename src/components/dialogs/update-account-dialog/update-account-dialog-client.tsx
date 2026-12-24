@@ -9,8 +9,8 @@ import {
 } from '@/components/ui/dialog';
 import { Currency } from '@/lib/types/currencies.types';
 
+import { UpdateAccountForm } from '../account-form';
 import { useUpdateAccountDialog } from './update-account-dialog-context';
-import { UpdateAccountForm } from './update-account-form';
 
 interface UpdateAccountDialogClientProps {
   currencies: Currency[];

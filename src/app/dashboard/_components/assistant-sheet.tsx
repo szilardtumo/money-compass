@@ -1,11 +1,11 @@
 'use client';
 
 import { Maximize2Icon, SparklesIcon } from 'lucide-react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useState } from 'react';
 
-import { FinanceChat } from '@/app/dashboard/assistant/_components/finance-chat';
 import { Button } from '@/components/ui/button';
 import {
   Sheet,
@@ -15,7 +15,21 @@ import {
   SheetTitle,
   SheetTrigger,
 } from '@/components/ui/sheet';
+import { Skeleton } from '@/components/ui/skeleton';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+
+// Lazy-loaded so react-markdown, remark-gfm, and the chat UI aren't shipped on every route
+const FinanceChat = dynamic(
+  () => import('@/app/dashboard/assistant/_components/finance-chat').then((mod) => mod.FinanceChat),
+  {
+    loading: () => (
+      <div className="flex h-full flex-col gap-3">
+        <Skeleton className="min-h-0 flex-1" />
+        <Skeleton className="h-20 w-full shrink-0" />
+      </div>
+    ),
+  },
+);
 
 interface AssistantSheetProps {
   isConfigured: boolean;

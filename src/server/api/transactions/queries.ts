@@ -92,6 +92,8 @@ const mapTransactionData = (
  */
 export const getTransactions = createApiQuery<
   {
+    /** Specific transaction IDs to fetch */
+    ids?: string[];
     /** The ID of the account to filter by */
     accountId?: string;
     /** The IDs of the subaccounts to filter by */
@@ -112,6 +114,10 @@ export const getTransactions = createApiQuery<
     type?: string;
     /** Only the transactions that count in analytics */
     countedInAnalytics?: boolean;
+    /** Compute running subaccount balances via the transaction_balances view (expensive full-history window scan) */
+    includeBalance?: boolean;
+    /** Load total transaction counts per merchant for the category picker */
+    includeMerchantCounts?: boolean;
     /** The page number to fetch */
     page?: number;
     /** The number of transactions per page, or null for all */
@@ -121,6 +127,7 @@ export const getTransactions = createApiQuery<
 >(
   async ({
     input: {
+      ids,
       accountId,
       subaccountIds,
       fromDate,
@@ -131,49 +138,62 @@ export const getTransactions = createApiQuery<
       withoutTrip,
       type,
       countedInAnalytics,
+      includeBalance = false,
+      includeMerchantCounts = true,
       page = 0,
       pageSize = 20,
     } = {},
   }) => {
     'use cache: private';
+    if (ids && !ids.length) {
+      return { data: [], page, pageSize: 0 };
+    }
     const { db } = await createApiContext();
     const linked = alias(schema.transactions, 'linked');
     const linkedSubaccount = alias(schema.subaccounts, 'linked_subaccount');
 
     // Set up the database query
     const query = db.rls(async (tx) => {
-      const baseQuery = joinCategory(
-        tx
-          .select({
-            transaction: schema.transactions,
-            balance: schema.transactionBalances.balance,
-            subaccount: schema.subaccounts,
-            linkedAmount: linked.amount,
-            linkedCurrency: linkedSubaccount.currency,
-            merchant: { id: schema.merchants.id, name: schema.merchants.name },
-            trip: {
-              id: schema.trips.id,
-              name: schema.trips.name,
-              categoryId: schema.trips.categoryId,
-            },
-            category: categoryColumns,
-            side: analyticsSide,
-          })
-          .from(schema.transactions)
-          .innerJoin(
+      const selected = tx
+        .select({
+          transaction: schema.transactions,
+          balance: includeBalance
+            ? schema.transactionBalances.balance
+            : sql<number>`0`.mapWith(Number),
+          subaccount: schema.subaccounts,
+          linkedAmount: linked.amount,
+          linkedCurrency: linkedSubaccount.currency,
+          merchant: { id: schema.merchants.id, name: schema.merchants.name },
+          trip: {
+            id: schema.trips.id,
+            name: schema.trips.name,
+            categoryId: schema.trips.categoryId,
+          },
+          category: categoryColumns,
+          side: analyticsSide,
+        })
+        .from(schema.transactions)
+        .$dynamic();
+
+      const withBalance = includeBalance
+        ? selected.innerJoin(
             schema.transactionBalances,
             eq(schema.transactions.id, schema.transactionBalances.transactionId),
           )
+        : selected;
+
+      const baseQuery = joinCategory(
+        withBalance
           .innerJoin(
             schema.subaccounts,
             eq(schema.transactions.subaccountId, schema.subaccounts.id),
           )
           .leftJoin(linked, eq(schema.transactions.linkedTransactionId, linked.id))
-          .leftJoin(linkedSubaccount, eq(linked.subaccountId, linkedSubaccount.id))
-          .$dynamic(),
+          .leftJoin(linkedSubaccount, eq(linked.subaccountId, linkedSubaccount.id)),
       )
         .where(
           and(
+            ids?.length ? inArray(schema.transactions.id, ids) : undefined,
             accountId ? eq(schema.subaccounts.accountId, accountId) : undefined,
             subaccountIds?.length
               ? inArray(schema.transactions.subaccountId, subaccountIds)
@@ -199,7 +219,9 @@ export const getTransactions = createApiQuery<
         : baseQuery.offset(page * pageSize).limit(pageSize));
 
       // The size of the merchants, for "All 107 from Lidl" in the category picker
-      const merchantIds = [...new Set(rows.flatMap((row) => row.merchant?.id ?? []))];
+      const merchantIds = includeMerchantCounts
+        ? [...new Set(rows.flatMap((row) => row.merchant?.id ?? []))]
+        : [];
       const merchantCounts = merchantIds.length
         ? await tx
             .select({ merchantId: schema.transactions.merchantId, value: count() })
@@ -263,29 +285,29 @@ export const getTransactionHistory = createApiQuery<void, TransactionHistory[]>(
   const v = schema.portfolioValuations;
   const valuationMonth = sql`to_char(${v.date}, 'YYYY-MM')`;
 
-  const [{ mainCurrency, convert }, accounts, sums, valuations] = await Promise.all([
+  const [{ mainCurrency, convert }, [accounts, sums, valuations]] = await Promise.all([
     getMainCurrencyWithConverter(),
-    db.rls((tx) => tx.query.accounts.findMany({ with: { subaccounts: true } })),
     db.rls((tx) =>
-      tx
-        .select({
-          subaccountId: t.subaccountId,
-          month: transactionMonth.as('month'),
-          amount: sum(t.amount).mapWith(Number),
-        })
-        .from(t)
-        .groupBy(t.subaccountId, sql`month`),
-    ),
-    // The last valuation of each month
-    db.rls((tx) =>
-      tx
-        .selectDistinctOn([v.subaccountId, valuationMonth], {
-          subaccountId: v.subaccountId,
-          date: v.date,
-          marketValue: v.marketValue,
-        })
-        .from(v)
-        .orderBy(v.subaccountId, valuationMonth, desc(v.date)),
+      Promise.all([
+        tx.query.accounts.findMany({ with: { subaccounts: true } }),
+        tx
+          .select({
+            subaccountId: t.subaccountId,
+            month: transactionMonth.as('month'),
+            amount: sum(t.amount).mapWith(Number),
+          })
+          .from(t)
+          .groupBy(t.subaccountId, sql`month`),
+        // The last valuation of each month
+        tx
+          .selectDistinctOn([v.subaccountId, valuationMonth], {
+            subaccountId: v.subaccountId,
+            date: v.date,
+            marketValue: v.marketValue,
+          })
+          .from(v)
+          .orderBy(v.subaccountId, valuationMonth, desc(v.date)),
+      ]),
     ),
   ]);
   if (!sums.length) {

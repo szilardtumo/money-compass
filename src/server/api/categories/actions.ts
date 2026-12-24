@@ -9,17 +9,7 @@ import { deleteCategorySchema, saveCategorySchema } from '@/lib/validation/categ
 import { schema } from '@/server/db';
 import { isUniqueConstraintError } from '@/server/db/errors';
 
-// New categories take the first color no other category uses
-const COLORS = [
-  '#06b6d4',
-  '#10b981',
-  '#f472b6',
-  '#fb923c',
-  '#a3e635',
-  '#818cf8',
-  '#facc15',
-  '#2dd4bf',
-];
+import { createCategoryInTx } from '../mutations';
 
 const c = schema.categories;
 
@@ -33,14 +23,17 @@ export const saveCategory = authenticatedActionClient
       .rls(async (tx) => {
         if (id) {
           await tx.update(c).set({ name, kind }).where(eq(c.id, id));
+          // Trips take only spending categories, so clear any trip pointing at this category
+          if (kind !== 'expense') {
+            await tx
+              .update(schema.trips)
+              .set({ categoryId: null })
+              .where(eq(schema.trips.categoryId, id));
+          }
           return;
         }
 
-        const used = new Set(
-          (await tx.select({ color: c.color }).from(c)).map((item) => item.color),
-        );
-        const color = COLORS.find((item) => !used.has(item)) ?? COLORS[used.size % COLORS.length];
-        await tx.insert(c).values({ name, kind, color });
+        await createCategoryInTx(tx, { name, kind });
       })
       .catch((error) => {
         if (isUniqueConstraintError(error)) {
@@ -67,6 +60,13 @@ export const deleteCategory = authenticatedActionClient
     }
 
     await ctx.db.rls(async (tx) => {
+      const [replacement] = await tx.select({ id: c.id }).from(c).where(eq(c.id, replacementId));
+      if (!replacement) {
+        returnValidationErrors(deleteCategorySchema, {
+          replacementId: { _errors: ['Replacement category not found.'] },
+        });
+      }
+
       await tx
         .update(schema.merchants)
         .set({ categoryId: replacementId })

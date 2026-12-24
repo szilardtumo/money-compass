@@ -1,7 +1,7 @@
 'use client';
 
 import { useSearchParams } from 'next/navigation';
-import { ReactNode, useState } from 'react';
+import { ReactNode, useLayoutEffect, useState } from 'react';
 
 import { useDrawerHref } from '@/components/drawers/drawer-link';
 import { useNavigate } from '@/components/navigation-progress';
@@ -14,6 +14,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet';
+import { Skeleton } from '@/components/ui/skeleton';
 import { Sparkline } from '@/components/ui/sparkline';
 import { formatCurrency } from '@/lib/utils/formatters';
 import { parsePeriod } from '@/lib/utils/periods';
@@ -57,19 +58,26 @@ export function DrawerSheet({
   const navigate = useNavigate();
   const getDrawerHref = useDrawerHref();
   const searchParams = useSearchParams().toString();
-  // Closes at once, while the page renders again without the drawer. Another drawer opened in the
-  // meantime has other params, so it shows.
-  const [closedAt, setClosedAt] = useState<string>();
+  // Closes at once while the URL updates, and resets once searchParams changes so React's
+  // <Activity> cache preservation never leaves a reopened drawer stuck closed.
+  const [closingParams, setClosingParams] = useState<string>();
+  if (closingParams !== undefined && closingParams !== searchParams) {
+    setClosingParams(undefined);
+  }
+  // Reset when unmounted or hidden inside React's <Activity> so reopening the same URL works.
+  useLayoutEffect(() => () => setClosingParams(undefined), []);
   const format = (value: number) =>
     formatCurrency(value, mainCurrency, { maximumFractionDigits: 0 });
   const selected = period && parsePeriod(period);
 
   return (
     <Sheet
-      open={closedAt !== searchParams}
-      onOpenChange={() => {
-        setClosedAt(searchParams);
-        navigate(getDrawerHref(null));
+      open={closingParams !== searchParams}
+      onOpenChange={(open) => {
+        if (!open) {
+          setClosingParams(searchParams);
+          navigate(getDrawerHref(null));
+        }
       }}
     >
       <SheetContent className="w-full gap-0 sm:max-w-xl">
@@ -116,6 +124,48 @@ export function DrawerSheet({
         </SheetHeader>
 
         {children}
+      </SheetContent>
+    </Sheet>
+  );
+}
+
+/**
+ * Shown immediately when a drawer URL param is present while the drawer's server queries stream in.
+ */
+export function DrawerSheetSkeleton() {
+  const navigate = useNavigate();
+  const getDrawerHref = useDrawerHref();
+
+  return (
+    <Sheet
+      open
+      onOpenChange={(open) => {
+        if (!open) {
+          navigate(getDrawerHref(null));
+        }
+      }}
+    >
+      <SheetContent className="w-full gap-0 sm:max-w-xl">
+        <SheetHeader className="gap-4 pr-12">
+          <div className="flex items-center gap-3">
+            <Skeleton className="size-9 shrink-0 rounded-md" />
+            <div className="flex-1 space-y-2">
+              <SheetTitle className="sr-only">Loading details</SheetTitle>
+              <SheetDescription className="sr-only">Loading drawer content</SheetDescription>
+              <Skeleton className="h-5 w-40" />
+              <Skeleton className="h-3.5 w-56" />
+            </div>
+          </div>
+          <div className="flex gap-6">
+            <Skeleton className="h-10 w-28" />
+            <Skeleton className="h-10 w-28" />
+          </div>
+        </SheetHeader>
+        <div className="flex flex-col gap-3 px-4 pb-4">
+          <Skeleton className="h-9 w-48" />
+          <Skeleton className="h-44 w-full" />
+          <Skeleton className="h-32 w-full" />
+        </div>
       </SheetContent>
     </Sheet>
   );

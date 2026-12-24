@@ -49,3 +49,23 @@ export const categoryColumns = {
   icon: schema.categories.icon,
   color: schema.categories.color,
 };
+
+const CATEGORY_COLORS = [
+  '#06b6d4',
+  '#10b981',
+  '#f472b6',
+  '#fb923c',
+  '#a3e635',
+  '#818cf8',
+  '#facc15',
+  '#2dd4bf',
+];
+
+/** Picks the first unused palette color, cycling evenly once all colors are taken. */
+export function pickCategoryColor(existingColors: string[]) {
+  const used = new Set(existingColors);
+  return (
+    CATEGORY_COLORS.find((color) => !used.has(color)) ??
+    CATEGORY_COLORS[existingColors.length % CATEGORY_COLORS.length]
+  );
+}

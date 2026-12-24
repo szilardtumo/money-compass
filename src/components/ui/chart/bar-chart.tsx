@@ -220,9 +220,10 @@ const BarChart = <TPayload extends Record<string, unknown>>(props: BarChartProps
                 },
                 dataKey: index as string,
                 interval: startEndOnly ? 'preserveStartEnd' : intervalType,
-                ticks: startEndOnly
-                  ? [String(data[0][index]), String(data[data.length - 1][index])]
-                  : undefined,
+                ticks:
+                  startEndOnly && data.length > 0
+                    ? [String(data[0][index]), String(data[data.length - 1][index])]
+                    : undefined,
               }
             : {
                 type: 'number',
@@ -261,9 +262,10 @@ const BarChart = <TPayload extends Record<string, unknown>>(props: BarChartProps
               }
             : {
                 dataKey: index as string,
-                ticks: startEndOnly
-                  ? [String(data[0][index]), String(data[data.length - 1][index])]
-                  : undefined,
+                ticks:
+                  startEndOnly && data.length > 0
+                    ? [String(data[0][index]), String(data[data.length - 1][index])]
+                    : undefined,
                 type: 'category',
                 interval: 'equidistantPreserveStart',
               })}

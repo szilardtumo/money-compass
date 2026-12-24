@@ -1,11 +1,10 @@
 import 'server-only';
 
-import Anthropic from '@anthropic-ai/sdk';
-import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
+import { generateText, Output } from 'ai';
 import { cacheLife } from 'next/cache';
 import { z } from 'zod';
 
-import { env } from '@/lib/env';
+import { getAnthropic } from '@/lib/ai';
 
 const SYSTEM_PROMPT = `You get the merchant names and currencies of the card payments of one trip, as a bank statement wrote them. Say where the trip was.
 
@@ -25,19 +24,16 @@ export async function askTripPlace(payments: { name: string; currency: string }[
   'use cache: remote';
   cacheLife('max');
 
-  const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY });
-  const response = await client.messages.parse({
-    model: 'claude-haiku-5-5',
-    max_tokens: 1000,
+  const anthropic = getAnthropic();
+  const response = await generateText({
+    model: anthropic('claude-haiku-5-5'),
+    maxOutputTokens: 1000,
     system: SYSTEM_PROMPT,
-    messages: [{ role: 'user', content: JSON.stringify(payments) }],
-    output_config: {
-      effort: 'low',
-      format: zodOutputFormat(z.object({ place: z.string().nullable() })),
+    prompt: JSON.stringify(payments),
+    output: Output.object({ schema: z.object({ place: z.string().nullable() }) }),
+    providerOptions: {
+      anthropic: { effort: 'low' },
     },
   });
-  if (!response.parsed_output) {
-    throw new Error(`No parsed output, stop reason ${response.stop_reason}`);
-  }
-  return response.parsed_output.place?.trim() || null;
+  return response.output.place?.trim() || null;
 }

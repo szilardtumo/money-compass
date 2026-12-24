@@ -2,8 +2,7 @@ import Link from 'next/link';
 import { Suspense } from 'react';
 
 import { buttonVariants } from '@/components/ui/button';
-import { PageHeaderSlotContent } from '@/components/ui/page-header-slot';
-import { PageHeaderTitle } from '@/components/ui/page-layout';
+import { PageContent, PageHeader, PageHeaderTitle } from '@/components/ui/page-layout';
 import { Skeleton } from '@/components/ui/skeleton';
 
 import { MerchantsTable } from './_components/merchants-table';
@@ -11,7 +10,7 @@ import { MerchantsTable } from './_components/merchants-table';
 export default function MerchantsPage() {
   return (
     <>
-      <PageHeaderSlotContent>
+      <PageHeader>
         <PageHeaderTitle>Merchants</PageHeaderTitle>
         <Link
           href="/dashboard/analytics/categories"
@@ -19,11 +18,13 @@ export default function MerchantsPage() {
         >
           Categories
         </Link>
-      </PageHeaderSlotContent>
+      </PageHeader>
 
-      <Suspense fallback={<Skeleton className="h-[650px] w-full" />}>
-        <MerchantsTable />
-      </Suspense>
+      <PageContent>
+        <Suspense fallback={<Skeleton className="h-[650px] w-full" />}>
+          <MerchantsTable />
+        </Suspense>
+      </PageContent>
     </>
   );
 }

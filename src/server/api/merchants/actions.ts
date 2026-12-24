@@ -14,6 +14,7 @@ import {
 import { DbTx, schema } from '@/server/db';
 
 import { findMerchantByName, lockMerchants, mergeMerchant } from './categorize';
+import { renameMerchantInTx, setMerchantsCategoryInTx } from '../mutations';
 
 const m = schema.merchants;
 
@@ -34,20 +35,8 @@ async function getMerchant(tx: DbTx, merchantId: string) {
  */
 export const setMerchantCategory = authenticatedActionClient
   .inputSchema(setMerchantCategorySchema)
-  .action(async ({ parsedInput: { merchantIds, categoryId, transactionId }, ctx }) => {
-    await ctx.db.rls(async (tx) => {
-      await tx
-        .update(m)
-        .set({ categoryId, autoCheckedAt: new Date() })
-        .where(inArray(m.id, merchantIds));
-
-      if (transactionId) {
-        await tx
-          .update(schema.transactions)
-          .set({ categoryId: null })
-          .where(eq(schema.transactions.id, transactionId));
-      }
-    });
+  .action(async ({ parsedInput, ctx }) => {
+    await ctx.db.rls((tx) => setMerchantsCategoryInTx(tx, parsedInput));
 
     revalidatePath('/dashboard', 'layout');
   });
@@ -59,22 +48,10 @@ export const setMerchantCategory = authenticatedActionClient
  */
 export const renameMerchant = authenticatedActionClient
   .inputSchema(renameMerchantSchema)
-  .action(async ({ parsedInput: { merchantId, name }, ctx }) => {
-    const mergedInto = await ctx.db.rls(async (tx) => {
-      await lockMerchants(tx, ctx.userId);
-      const merchant = await getMerchant(tx, merchantId);
-      const other = await findMerchantByName(tx, ctx.userId, name);
-
-      if (other && other.id !== merchant.id) {
-        await mergeMerchant(tx, merchant, other);
-        // The user chose it, so the LLM leaves it alone
-        await tx.update(m).set({ autoCheckedAt: new Date() }).where(eq(m.id, other.id));
-        return { id: other.id, name: other.name };
-      }
-
-      await tx.update(m).set({ name, autoCheckedAt: new Date() }).where(eq(m.id, merchantId));
-      return null;
-    });
+  .action(async ({ parsedInput, ctx }) => {
+    const { mergedInto } = await ctx.db.rls((tx) =>
+      renameMerchantInTx(tx, ctx.userId, parsedInput),
+    );
 
     revalidatePath('/dashboard', 'layout');
     return { mergedInto };

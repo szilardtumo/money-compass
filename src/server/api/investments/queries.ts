@@ -12,7 +12,9 @@ import { sumBy } from '@/lib/utils/sum-by';
 import { schema } from '@/server/db';
 
 import {
+  adjustCloseForSplits,
   BrokerSubaccount,
+  collectSplitFactors,
   DividendPayment,
   describeCoupon,
   DividendSummary,
@@ -28,7 +30,7 @@ import {
   toMainCurrencyEntries,
   toPortfolioHistory,
 } from './overview';
-import { getInvestmentEntries, selectCloses } from './valuation';
+import { getInvestmentEntries, selectCloses, selectLatestCloses } from './valuation';
 import { getAccounts } from '../accounts/queries';
 import { transactionDay } from '../categories/joins';
 import { getMainCurrencyWithConverter, getMainCurrencyWithMapper } from '../currencies/queries';
@@ -43,14 +45,20 @@ const getBrokerSubaccounts = createApiQuery<void, BrokerSubaccount[]>(async () =
   const subaccounts = (await getAccounts())
     .filter((account) => account.category === 'investment')
     .flatMap((account) => account.subaccounts.map((subaccount) => ({ account, subaccount })));
-  const entries = await db.rls((tx) =>
-    Promise.all(subaccounts.map(({ subaccount }) => getInvestmentEntries(tx, subaccount.id))),
+  const allEntries = await db.rls((tx) =>
+    getInvestmentEntries(
+      tx,
+      subaccounts.map(({ subaccount }) => subaccount.id),
+    ),
   );
+  const entriesBySubaccount = groupBy(allEntries, (entry) => entry.subaccountId);
   const brokerAccountIds = new Set(
-    subaccounts.flatMap(({ account }, index) => (entries[index].length ? account.id : [])),
+    subaccounts.flatMap(({ account, subaccount }) =>
+      entriesBySubaccount[subaccount.id]?.length ? account.id : [],
+    ),
   );
 
-  return subaccounts.flatMap(({ account, subaccount }, index) =>
+  return subaccounts.flatMap(({ account, subaccount }) =>
     brokerAccountIds.has(account.id)
       ? {
           id: subaccount.id,
@@ -59,7 +67,7 @@ const getBrokerSubaccounts = createApiQuery<void, BrokerSubaccount[]>(async () =
           currency: subaccount.originalCurrency,
           cash: subaccount.cash,
           marketValue: subaccount.balance.originalValue - subaccount.cash,
-          entries: entries[index],
+          entries: entriesBySubaccount[subaccount.id] ?? [],
         }
       : [],
   );
@@ -71,10 +79,10 @@ const getBrokerSubaccounts = createApiQuery<void, BrokerSubaccount[]>(async () =
 export const getHoldings = createApiQuery<void, Holding[]>(async () => {
   'use cache: private';
   const { db } = await createApiContext();
-  const paymentsPromise = getDividendPayments();
-  const [subaccounts, { mapper, convert }] = await Promise.all([
+  const [subaccounts, { mapper, convert }, payments] = await Promise.all([
     getBrokerSubaccounts(),
     getMainCurrencyWithConverter(),
+    getDividendPayments(),
   ]);
   const yearStart = `${new Date().getUTCFullYear()}-01-01`;
   const subaccountPositions = subaccounts.flatMap((subaccount) => {
@@ -86,7 +94,7 @@ export const getHoldings = createApiQuery<void, Holding[]>(async () => {
     );
     const yearTrades = mainEntries.flatMap((entry) =>
       'trade' in entry &&
-      (entry.type === 'buy' || entry.type === 'sell') &&
+      (entry.type === 'buy' || entry.type === 'sell' || entry.type === 'security_transfer') &&
       formatUtcDay(entry.startedDate) >= yearStart
         ? entry
         : [],
@@ -97,6 +105,10 @@ export const getHoldings = createApiQuery<void, Holding[]>(async () => {
           const trades = yearTrades.filter(
             (entry) => entry.trade.securityId === position.securityId,
           );
+          const flowOf = (entry: (typeof trades)[number]) =>
+            entry.type === 'security_transfer'
+              ? -entry.trade.quantity * entry.trade.price
+              : entry.amount;
           return {
             ...position,
             mainCostBasis: inMain[index].costBasis,
@@ -104,9 +116,14 @@ export const getHoldings = createApiQuery<void, Holding[]>(async () => {
               atYearStart.find((item) => item.securityId === position.securityId)?.quantity ?? 0,
               0,
             ),
-            yearFlow: trades.reduce((total, entry) => total + entry.amount, 0),
+            yearFlow: trades.reduce((total, entry) => total + flowOf(entry), 0),
             yearBought: trades.reduce(
-              (total, entry) => total + (entry.type === 'buy' ? -entry.amount : 0),
+              (total, entry) =>
+                total +
+                (entry.type === 'buy' ||
+                (entry.type === 'security_transfer' && entry.trade.quantity > 0)
+                  ? -flowOf(entry)
+                  : 0),
               0,
             ),
             subaccountIds: [subaccount.id],
@@ -144,29 +161,43 @@ export const getHoldings = createApiQuery<void, Holding[]>(async () => {
   }
 
   const s = schema.securities;
-  const [[securities, closes], payments] = await Promise.all([
-    db.rls((tx) =>
-      Promise.all([
-        tx.select().from(s).where(inArray(s.id, securityIds)),
-        // With the last close of last year, which the year's gain starts from
-        selectCloses(tx, securityIds, formatUtcDay(subDays(new Date(yearStart), 10))),
-      ]),
-    ),
-    paymentsPromise,
-  ]);
+  const [securities, closes, latestCloses] = await db.rls(async (tx) => {
+    const [secRows, recentCloseRows] = await Promise.all([
+      tx.select().from(s).where(inArray(s.id, securityIds)),
+      // With the last close of last year, which the year's gain starts from
+      selectCloses(tx, securityIds, formatUtcDay(subDays(new Date(yearStart), 10))),
+    ]);
+    const pricedIds = new Set(recentCloseRows.map((item) => item.securityId));
+    const missingIds = securityIds.filter((id) => !pricedIds.has(id));
+    const fallbackRows = missingIds.length ? await selectLatestCloses(tx, missingIds) : [];
+    return [secRows, recentCloseRows, fallbackRows] as const;
+  });
   const securitiesById = new Map(securities.map((security) => [security.id, security]));
   const closesBySecurity = groupBy(closes, (item) => item.securityId);
+  const latestCloseBySecurity = new Map(latestCloses.map((item) => [item.securityId, item]));
+  const splitFactorsBySecurity = collectSplitFactors(subaccounts);
 
   return positions.map((position) => {
     const { subaccount, securityId, quantity, costBasis, mainCostBasis } = position;
     const security = securitiesById.get(securityId)!;
-    const allCloses = closesBySecurity[securityId] ?? [];
+    const recentCloses = closesBySecurity[securityId] ?? [];
+    const fallbackClose = latestCloseBySecurity.get(securityId);
+    const allCloses = recentCloses.length ? recentCloses : fallbackClose ? [fallbackClose] : [];
+    const splits = splitFactorsBySecurity.get(securityId);
     const startClose = allCloses.findLast((item) => item.date < yearStart);
     const yearCloses = allCloses.filter((item) => item.date >= yearStart);
     const averageCost = costBasis / quantity;
-    const [previous, last] = allCloses.slice(-2).map((item) => item.close);
-    const lastPrice = last ?? previous ?? averageCost;
-    const priceCurrency = allCloses.at(-1)?.currency ?? subaccount.currency;
+    const lastItem = allCloses.at(-1);
+    const previousItem = allCloses.at(-2);
+    const adjustedLast = lastItem
+      ? adjustCloseForSplits(splits, lastItem.date, lastItem.close)
+      : undefined;
+    const lastPrice = adjustedLast ?? averageCost;
+    const adjustedPrevious =
+      previousItem && lastItem
+        ? adjustCloseForSplits(splits, previousItem.date, previousItem.close)
+        : undefined;
+    const priceCurrency = lastItem?.currency ?? subaccount.currency;
     const inMain = (amount: number) => toMainCurrency({ amount, currency: priceCurrency }, mapper);
     const value = inMain(quantity * lastPrice);
     const ownPayments = payments.filter(
@@ -203,9 +234,14 @@ export const getHoldings = createApiQuery<void, Holding[]>(async () => {
       coupon: describeCoupon(security.name, ownPayments),
       yearGain: value - startValue + position.yearFlow + yearIncome,
       yearInvested: startValue + position.yearBought,
-      dayChange: last === undefined ? 0 : inMain(quantity * (last - previous)),
-      closes: [...(startClose ? [startClose] : []), ...yearCloses].map((item) => item.close),
-      lastPriceDate: allCloses.at(-1)?.date ?? null,
+      dayChange:
+        adjustedLast === undefined || adjustedPrevious === undefined
+          ? 0
+          : inMain(quantity * (adjustedLast - adjustedPrevious)),
+      closes: [...(startClose ? [startClose] : []), ...yearCloses].map((item) =>
+        adjustCloseForSplits(splits, item.date, item.close),
+      ),
+      lastPriceDate: lastItem?.date ?? null,
     };
   });
 });
@@ -443,18 +479,19 @@ export const getHoldingDetail = createApiQuery<string, HoldingDetail | null>(
     'use cache: private';
     const { db } = await createApiContext();
     const s = schema.securities;
-    const [subaccounts, holdings, payments, { convert }, [[security], prices]] = await Promise.all([
-      getBrokerSubaccounts(),
-      getHoldings(),
-      getDividendPayments(),
-      getMainCurrencyWithConverter(),
-      db.rls((tx) =>
-        Promise.all([
-          tx.select().from(s).where(eq(s.id, securityId)),
-          selectCloses(tx, [securityId]),
-        ]),
-      ),
-    ]);
+    const [subaccounts, holdings, payments, { mapper, convert }, [[security], prices]] =
+      await Promise.all([
+        getBrokerSubaccounts(),
+        getHoldings(),
+        getDividendPayments(),
+        getMainCurrencyWithConverter(),
+        db.rls((tx) =>
+          Promise.all([
+            tx.select().from(s).where(eq(s.id, securityId)),
+            selectCloses(tx, [securityId]),
+          ]),
+        ),
+      ]);
     // In the main currency at the rate of each trade's day
     const positions = subaccounts.flatMap((subaccount) =>
       reducePortfolio(toMainCurrencyEntries(subaccount.entries, subaccount.currency, convert))
@@ -474,10 +511,16 @@ export const getHoldingDetail = createApiQuery<string, HoldingDetail | null>(
 
     const held = holdings.filter((holding) => holding.securityId === securityId);
     const quantity = sumBy(held, (holding) => holding.quantity);
-    const dividends = payments.filter((payment) => isPaymentOf(payment, security));
+    // Scope dividends to subaccounts that actually traded this listing so multi-listing holdings
+    // sharing an ISIN (e.g. EUR VWCE + USD VWRA) don't double-count each other's dividends.
+    const tradeSubaccountIds = new Set(trades.map((entry) => entry.subaccountId));
+    const dividends = payments.filter(
+      (payment) => tradeSubaccountIds.has(payment.subaccountId) && isPaymentOf(payment, security),
+    );
     const income = sumBy(dividends, (payment) => payment.amount);
     const subaccountIds = [...new Set([...trades, ...dividends].map((item) => item.subaccountId))];
     const firstTrade = formatUtcDay(trades[0].startedDate);
+    const displayCurrency = held[0]?.currency ?? positions[0].subaccount.currency;
 
     return {
       securityId,
@@ -492,11 +535,24 @@ export const getHoldingDetail = createApiQuery<string, HoldingDetail | null>(
             .map((subaccount) => subaccount.accountName),
         ),
       ],
-      currency: positions[0].subaccount.currency,
+      currency: displayCurrency,
       quantity,
-      averageCost: held.length
-        ? sumBy(held, (holding) => holding.averageCost * holding.quantity) / quantity
-        : null,
+      averageCost:
+        held.length && quantity > 0
+          ? sumBy(held, (holding) => {
+              const costInHoldingCurrency = holding.averageCost * holding.quantity;
+              if (holding.currency === displayCurrency) {
+                return costInHoldingCurrency;
+              }
+              const displayRate = toMainCurrency({ amount: 1, currency: displayCurrency }, mapper);
+              return (
+                toMainCurrency(
+                  { amount: costInHoldingCurrency, currency: holding.currency },
+                  mapper,
+                ) / displayRate
+              );
+            }) / quantity
+          : null,
       value: sumBy(held, (holding) => holding.value),
       unrealizedGain: sumBy(held, (holding) => holding.unrealizedGain),
       realizedGain: sumBy(positions, (position) => position.realizedGain) + income,

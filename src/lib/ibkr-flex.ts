@@ -1,5 +1,6 @@
 import { min, subDays } from 'date-fns';
 import { XMLParser } from 'fast-xml-parser';
+import { createHash } from 'node:crypto';
 
 import { env } from '@/lib/env';
 import { InvestmentEntry } from '@/lib/types/investments.types';
@@ -301,12 +302,21 @@ export function parseFlexStatement(xml: string) {
   return readStatements(parser.parse(xml));
 }
 
+const hashKey = (value: string) => createHash('sha256').update(value).digest('hex');
+
 const nextRequestAt = new Map<string, number>();
 
 async function waitForRequestSlot(token: string) {
   const now = Date.now();
-  const at = Math.max(now, nextRequestAt.get(token) ?? 0);
-  nextRequestAt.set(token, at + REQUEST_INTERVAL_MS);
+  // Prune expired slots so the map doesn't grow unbounded
+  for (const [key, expiresAt] of nextRequestAt) {
+    if (expiresAt <= now) {
+      nextRequestAt.delete(key);
+    }
+  }
+  const tokenKey = hashKey(token);
+  const at = Math.max(now, nextRequestAt.get(tokenKey) ?? 0);
+  nextRequestAt.set(tokenKey, at + REQUEST_INTERVAL_MS);
   await new Promise((resolve) => setTimeout(resolve, at - now));
 }
 
@@ -349,8 +359,13 @@ async function request(
 async function downloadStatement(params: Record<string, string>) {
   const deadline = Date.now() + TIMEOUT_MS;
   const sent = await request('SendRequest', params, deadline);
-  const reference = String(sent.FlexStatementResponse?.ReferenceCode);
-  return readStatements(await request('GetStatement', { t: params.t, q: reference }, deadline));
+  const reference = sent.FlexStatementResponse?.ReferenceCode;
+  if (!reference) {
+    throw new IbkrFlexError('IBKR Flex SendRequest did not return a ReferenceCode.');
+  }
+  return readStatements(
+    await request('GetStatement', { t: params.t, q: String(reference) }, deadline),
+  );
 }
 
 const downloads = new Map<string, Promise<FlexStatement[]>>();
@@ -378,7 +393,7 @@ export function fetchFlexStatement(
 
   // The currencies of an IBKR account sync at once or one after another, so they share the
   // download for 5 minutes. A failed one is requested again.
-  const key = JSON.stringify(params);
+  const key = hashKey(JSON.stringify(params));
   let download = downloads.get(key);
   if (!download) {
     download = downloadStatement(params);

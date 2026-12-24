@@ -1,11 +1,11 @@
 import 'server-only';
 
-import Anthropic from '@anthropic-ai/sdk';
-import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
+import { generateText, Output } from 'ai';
 import { and, asc, desc, eq, exists, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 
+import { getAnthropic } from '@/lib/ai';
 import { env } from '@/lib/env';
 import { getMerchantName, normalizeMerchantName } from '@/lib/utils/merchants';
 import { DbClient, DbTx, schema } from '@/server/db';
@@ -34,18 +34,36 @@ export async function mergeMerchant(
   tx: DbTx,
   source: { id: string; categoryId: string | null },
   target: { id: string; categoryId: string | null },
+  userId?: string,
 ) {
   await tx
     .update(schema.transactions)
     .set({ merchantId: target.id })
-    .where(eq(schema.transactions.merchantId, source.id));
+    .where(
+      and(
+        eq(schema.transactions.merchantId, source.id),
+        userId ? eq(schema.transactions.userId, userId) : undefined,
+      ),
+    );
   if (!target.categoryId && source.categoryId) {
     await tx
       .update(schema.merchants)
       .set({ categoryId: source.categoryId })
-      .where(eq(schema.merchants.id, target.id));
+      .where(
+        and(
+          eq(schema.merchants.id, target.id),
+          userId ? eq(schema.merchants.userId, userId) : undefined,
+        ),
+      );
   }
-  await tx.delete(schema.merchants).where(eq(schema.merchants.id, source.id));
+  await tx
+    .delete(schema.merchants)
+    .where(
+      and(
+        eq(schema.merchants.id, source.id),
+        userId ? eq(schema.merchants.userId, userId) : undefined,
+      ),
+    );
 }
 
 /**
@@ -189,48 +207,61 @@ export async function enrichMerchants(transaction: DbClient['rls'], userId: stri
     if (!pending.length || !categories.length) {
       return 0;
     }
-    const existingNames = existing.map((item) => item.name);
+    const existingNames = new Set(existing.map((item) => item.name));
 
     const categoryNames = categories.map((category) => category.name) as [string, ...string[]];
-    const outputFormat = zodOutputFormat(
-      z.object({
-        merchants: z.array(
-          z.object({
-            input: z.string(),
-            name: z.string(),
-            category: z.enum(categoryNames).nullable(),
-          }),
-        ),
-      }),
-    );
-    const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY });
+    const outputSchema = z.object({
+      merchants: z.array(
+        z.object({
+          input: z.string(),
+          name: z.string(),
+          category: z.enum(categoryNames).nullable(),
+        }),
+      ),
+    });
+    const anthropic = getAnthropic();
+    // Stable prefix across batches so Anthropic prompt caching can reuse the user's catalog
+    const staticContext = JSON.stringify({
+      categories: categoryNames,
+      accountCurrencies: currencies.map((item) => item.currency.toUpperCase()),
+      existingMerchants: [...existingNames],
+    });
+    const addedNames = new Set<string>();
 
     for (let start = 0; start < pending.length; start += BATCH_SIZE) {
       const batch = pending.slice(start, start + BATCH_SIZE);
 
       try {
-        const response = await client.messages.parse({
-          model: 'claude-haiku-5-5',
-          max_tokens: 16000,
+        const response = await generateText({
+          model: anthropic('claude-haiku-5-5'),
+          maxOutputTokens: 16000,
           system: SYSTEM_PROMPT,
           messages: [
             {
               role: 'user',
-              content: JSON.stringify({
-                categories: categoryNames,
-                accountCurrencies: currencies.map((item) => item.currency.toUpperCase()),
-                existingMerchants: existingNames,
-                merchants: batch.map((merchant) => merchant.name),
-              }),
+              content: [
+                {
+                  type: 'text',
+                  text: staticContext,
+                  providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
+                },
+                {
+                  type: 'text',
+                  text: JSON.stringify({
+                    ...(addedNames.size && { additionalExistingMerchants: [...addedNames] }),
+                    merchants: batch.map((merchant) => merchant.name),
+                  }),
+                },
+              ],
             },
           ],
-          output_config: { effort: 'low', format: outputFormat },
+          output: Output.object({ schema: outputSchema }),
+          providerOptions: {
+            anthropic: { effort: 'low' },
+          },
         });
-        if (!response.parsed_output) {
-          throw new Error(`No parsed output, stop reason ${response.stop_reason}`);
-        }
 
-        const results = response.parsed_output.merchants;
+        const results = response.output.merchants;
         // Answers are matched by the name they echo, else by its key, which "Aldi" and "ALDI Kft"
         // share
         const byName = new Map(batch.map((merchant) => [merchant.name, merchant]));
@@ -238,6 +269,7 @@ export async function enrichMerchants(transaction: DbClient['rls'], userId: stri
           batch.map((merchant) => [normalizeMerchantName(merchant.name), merchant]),
         );
 
+        let handledInBatch = 0;
         await transaction(async (tx) => {
           await lockMerchants(tx, userId);
 
@@ -254,7 +286,7 @@ export async function enrichMerchants(transaction: DbClient['rls'], userId: stri
             const [merchant] = await tx
               .select({ id: m.id, categoryId: m.categoryId })
               .from(m)
-              .where(and(eq(m.id, merchantId), isNull(m.autoCheckedAt)));
+              .where(and(eq(m.id, merchantId), eq(m.userId, userId), isNull(m.autoCheckedAt)));
             if (!merchant) {
               continue;
             }
@@ -266,31 +298,41 @@ export async function enrichMerchants(transaction: DbClient['rls'], userId: stri
             const target = await findMerchantByName(tx, userId, name);
 
             if (target && target.id !== merchant.id) {
-              await mergeMerchant(tx, { id: merchant.id, categoryId }, target);
+              await mergeMerchant(tx, { id: merchant.id, categoryId }, target, userId);
             } else {
               await tx
                 .update(m)
                 .set({ name, categoryId, autoCheckedAt: new Date() })
-                .where(eq(m.id, merchant.id));
+                .where(and(eq(m.id, merchant.id), eq(m.userId, userId)));
             }
+            handledInBatch++;
           }
 
-          // Merchants the answer left out aren't asked again
-          await tx
-            .update(m)
-            .set({ autoCheckedAt: new Date() })
-            .where(
-              and(
-                inArray(
-                  m.id,
-                  batch.map((merchant) => merchant.id),
+          // Only mark omitted/unmatched rows as checked when the model finished cleanly; a
+          // truncated response leaves the remainder unchecked so the next sync retries them.
+          if (response.finishReason === 'stop') {
+            await tx
+              .update(m)
+              .set({ autoCheckedAt: new Date() })
+              .where(
+                and(
+                  eq(m.userId, userId),
+                  inArray(
+                    m.id,
+                    batch.map((merchant) => merchant.id),
+                  ),
+                  isNull(m.autoCheckedAt),
                 ),
-                isNull(m.autoCheckedAt),
-              ),
-            );
+              );
+          }
         });
-        existingNames.push(...results.map((result) => result.name));
-        checked += batch.length;
+        for (const result of results) {
+          const name = result.name.trim();
+          if (name && !existingNames.has(name)) {
+            addedNames.add(name);
+          }
+        }
+        checked += handledInBatch;
       } catch (error) {
         console.error('Merchant categorization batch failed:', error);
       }

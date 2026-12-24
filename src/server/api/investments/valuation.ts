@@ -1,5 +1,5 @@
-import { min } from 'date-fns';
-import { and, asc, eq, gt, gte, inArray, lt, ne, or, sql } from 'drizzle-orm';
+import { min, subDays } from 'date-fns';
+import { and, asc, desc, eq, gt, gte, inArray, lt, ne, or, sql } from 'drizzle-orm';
 
 import { reducePortfolio } from '@/lib/investments/portfolio';
 import { DayConverter } from '@/lib/types/currencies.types';
@@ -50,17 +50,22 @@ export const nextDay = (date: string) => formatUtcDay(new Date(Date.parse(date) 
 const round = (value: number) => Number(value.toFixed(2));
 
 /**
- * Returns the subaccount's broker transactions. Other types, like exchanges and corrections, and
- * trade types without a trade row are left out.
+ * Returns the broker transactions of one or more subaccounts. Other types, like exchanges and
+ * corrections, and trade types without a trade row are left out.
  */
 export async function getInvestmentEntries(
   tx: Pick<DbTx, 'select'>,
-  subaccountId: string,
+  subaccountIds: string | string[],
 ): Promise<InvestmentEntry[]> {
+  const ids = Array.isArray(subaccountIds) ? subaccountIds : [subaccountIds];
+  if (!ids.length) {
+    return [];
+  }
   const t = schema.transactions;
   const rows = await tx
     .select({
       transactionId: t.id,
+      subaccountId: t.subaccountId,
       type: t.type,
       amount: t.amount,
       startedDate: t.startedDate,
@@ -74,7 +79,7 @@ export async function getInvestmentEntries(
     })
     .from(t)
     .leftJoin(schema.investmentTrades, eq(schema.investmentTrades.transactionId, t.id))
-    .where(and(eq(t.subaccountId, subaccountId), inArray(t.type, Object.keys(ENTRY_KINDS))));
+    .where(and(inArray(t.subaccountId, ids), inArray(t.type, Object.keys(ENTRY_KINDS))));
 
   return rows.flatMap(({ type, trade, actionId, ...row }): InvestmentEntry | [] => {
     const kind = ENTRY_KINDS[type as InvestmentEntry['type']];
@@ -82,14 +87,13 @@ export async function getInvestmentEntries(
       return trade
         ? {
             ...row,
-            subaccountId,
             type: type as TradeEntry['type'],
             trade,
             actionId: actionId ?? undefined,
           }
         : [];
     }
-    return { ...row, subaccountId, type: type as CashEntry['type'] };
+    return { ...row, type: type as CashEntry['type'] };
   });
 }
 
@@ -180,22 +184,42 @@ export function addMarketValue(
   });
 }
 
+const getCloseColumns = () => ({
+  securityId: schema.securityPrices.securityId,
+  date: schema.securityPrices.date,
+  close: schema.securityPrices.close,
+  currency: schema.securityPrices.currency,
+});
+
+const usableCloseFilter = (securityIds: string[], from?: string) =>
+  and(
+    inArray(schema.securityPrices.securityId, securityIds),
+    from ? gte(schema.securityPrices.date, from) : undefined,
+    // Unpriced securities are valued at the broker's prices only
+    or(eq(schema.securities.priceStatus, 'priced'), ne(schema.securityPrices.source, 'yahoo')),
+  );
+
+/** The latest close of each security regardless of age, so older marks aren't dropped in January */
+export function selectLatestCloses(tx: Pick<DbTx, 'selectDistinctOn'>, securityIds: string[]) {
+  const p = schema.securityPrices;
+  const s = schema.securities;
+  return tx
+    .selectDistinctOn([p.securityId], getCloseColumns())
+    .from(p)
+    .innerJoin(s, eq(s.id, p.securityId))
+    .where(usableCloseFilter(securityIds))
+    .orderBy(p.securityId, desc(p.date));
+}
+
 /** The closes of the securities since `from`, oldest first */
 export function selectCloses(tx: Pick<DbTx, 'select'>, securityIds: string[], from?: string) {
   const p = schema.securityPrices;
   const s = schema.securities;
   return tx
-    .select({ securityId: p.securityId, date: p.date, close: p.close, currency: p.currency })
+    .select(getCloseColumns())
     .from(p)
     .innerJoin(s, eq(s.id, p.securityId))
-    .where(
-      and(
-        inArray(p.securityId, securityIds),
-        from ? gte(p.date, from) : undefined,
-        // Unpriced securities are valued at the broker's prices only
-        or(eq(s.priceStatus, 'priced'), ne(p.source, 'yahoo')),
-      ),
-    )
+    .where(usableCloseFilter(securityIds, from))
     .orderBy(asc(p.date));
 }
 
@@ -214,33 +238,64 @@ export async function revalueSubaccount(subaccountId: string) {
       .from(schema.subaccounts)
       .innerJoin(schema.accounts, eq(schema.accounts.id, schema.subaccounts.accountId))
       .where(eq(schema.subaccounts.id, subaccountId));
+    if (!subaccount) {
+      return;
+    }
     const entries = await getInvestmentEntries(tx, subaccountId);
     const securityIds = [
       ...new Set(entries.flatMap((entry) => ('trade' in entry ? entry.trade.securityId : []))),
     ];
 
-    const closes = await selectCloses(tx, securityIds);
+    const closes = securityIds.length ? await selectCloses(tx, securityIds) : [];
     const foreignCurrencies = [
       ...new Set(
         closes.map((item) => item.currency).filter((item) => item !== subaccount.currency),
       ),
     ];
+    const today = formatUtcDay(new Date());
     const [rates, mapper] = await Promise.all([
       foreignCurrencies.length
         ? fetchCachedFxSeries(
             subaccount.currency,
             foreignCurrencies,
-            formatUtcDay(min(entries.map((entry) => entry.startedDate))),
+            formatUtcDay(subDays(min(entries.map((entry) => entry.startedDate)), 7)),
           )
-        : {},
+        : ({} as Record<string, Record<string, number>>),
       getCurrencyMapper(subaccount.currency),
     ]);
+
+    // Never overwrite historical valuations with today's spot rates if historical FX is missing
+    // for any foreign currency that has closes before today.
+    const historicalCurrencies = new Set(
+      closes
+        .filter((item) => item.currency !== subaccount.currency && item.date < today)
+        .map((item) => item.currency),
+    );
+    if (historicalCurrencies.size) {
+      const coveredHistoricalCurrencies = new Set<string>();
+      for (const [date, dayRates] of Object.entries(rates)) {
+        if (date >= today) {
+          continue;
+        }
+        for (const currency of Object.keys(dayRates)) {
+          coveredHistoricalCurrencies.add(currency);
+        }
+      }
+      const missingHistorical = [...historicalCurrencies].filter(
+        (currency) => !coveredHistoricalCurrencies.has(currency),
+      );
+      if (missingHistorical.length) {
+        throw new Error(
+          `Historical FX rates unavailable for ${subaccount.currency} -> ${missingHistorical.join(', ')}; skipping revaluation.`,
+        );
+      }
+    }
 
     const valuations = valuePortfolio({
       entries,
       closes,
       convert: createDayConverter(rates, mapper),
-      to: formatUtcDay(new Date()),
+      to: today,
     });
 
     const v = schema.portfolioValuations;

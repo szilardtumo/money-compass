@@ -20,7 +20,10 @@ export const connectIbkrSchema = z.object({
 });
 
 export const importKincstarSchema = z.object({
-  files: z.array(z.file()),
+  files: z
+    .array(z.file().max(10 * 1024 * 1024, 'Each export file must be smaller than 10 MB.'))
+    .min(1, 'Select at least one export file.')
+    .max(2, 'Upload at most two export files (Portfólió and Történet).'),
   /** The connection to import into, or none to connect the exports' login */
   integrationId: z.uuid().optional(),
 });

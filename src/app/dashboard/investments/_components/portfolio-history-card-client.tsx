@@ -26,7 +26,11 @@ export function PortfolioHistoryCardClient({
 }: PortfolioHistoryCardClientProps) {
   const [range, setRange] = useState<Range>('1Y');
   const isSm = useBreakpoint('sm');
-  const last = parseISO(history.at(-1)!.date);
+  const lastPoint = history.at(-1);
+  if (!lastPoint) {
+    return null;
+  }
+  const last = parseISO(lastPoint.date);
   const start = {
     '1M': subMonths(last, 1),
     '3M': subMonths(last, 3),

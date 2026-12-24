@@ -2,7 +2,7 @@
 
 import { createColumnHelper } from '@tanstack/react-table';
 import { PlaneIcon, Trash2Icon } from 'lucide-react';
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 
 import { BulkCategoryPicker } from '@/components/categories/bulk-category-picker';
 import { CATEGORY_TOASTS } from '@/components/categories/category-picker';
@@ -12,6 +12,7 @@ import { DrawerLink } from '@/components/drawers/drawer-link';
 import { TransactionActions } from '@/components/transactions/transaction-actions';
 import { TransactionAmount, TransactionSummary } from '@/components/transactions/transaction-item';
 import { AccountIcon } from '@/components/ui/account-avatar';
+import { ConfirmDialog } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import {
   DataTable,
@@ -123,23 +124,19 @@ export function TransactionsTableClient({
   transactions,
   categories,
 }: TransactionsTableClientProps) {
-  const transactionsWithAccount = useMemo<TransactionWithAccount[]>(
-    () =>
-      transactions.data
-        .map((transaction) => {
-          const account = accounts.find((account) => account.id === transaction.accountId)!;
-          const subaccount = account.subaccounts.find(
-            (subaccount) => subaccount.id === transaction.subaccountId,
-          )!;
-          return {
-            ...transaction,
-            subaccount,
-            account,
-          };
-        })
-        .filter((transaction) => !!transaction.account),
-    [transactions, accounts],
-  );
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+
+  const transactionsWithAccount = useMemo<TransactionWithAccount[]>(() => {
+    const subaccountsById = new Map(
+      accounts.flatMap((account) =>
+        account.subaccounts.map((subaccount) => [subaccount.id, { account, subaccount }] as const),
+      ),
+    );
+    return transactions.data.flatMap((transaction) => {
+      const match = subaccountsById.get(transaction.subaccountId);
+      return match ? [{ ...transaction, ...match }] : [];
+    });
+  }, [transactions, accounts]);
 
   const accountOptions = useMemo(
     () =>
@@ -261,13 +258,21 @@ export function TransactionsTableClient({
           variant="destructive"
           icon={Trash2Icon}
           className="h-8 px-2.5"
-          onClick={deleteSelected}
+          onClick={() => setConfirmDeleteOpen(true)}
           disabled={selectedRowCount === 0 || isDeletingSelected}
           isLoading={isDeletingSelected}
         >
           Delete ({selectedRowCount})
         </Button>
       </div>
+
+      <ConfirmDialog
+        open={confirmDeleteOpen}
+        onOpenChange={setConfirmDeleteOpen}
+        title={`Delete ${selectedRowCount} transaction${selectedRowCount === 1 ? '' : 's'}?`}
+        description={`This permanently removes the selected transaction${selectedRowCount === 1 ? '' : 's'} and recalculates your balances. This action cannot be undone.`}
+        onConfirm={deleteSelected}
+      />
 
       <DataTable table={table} emptyMessage="No transactions." enableRowSelection />
 

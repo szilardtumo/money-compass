@@ -1,24 +1,23 @@
-import { createAnthropic } from '@ai-sdk/anthropic';
 import { convertToModelMessages, stepCountIs, streamText, UIMessage } from 'ai';
 import { format } from 'date-fns';
 
-import { createApiContext } from '@/lib/api';
-import { AuthenticationError } from '@/lib/api/errors';
+import { getAnthropic } from '@/lib/ai';
+import { ApiContext, createApiContext } from '@/lib/api';
+import { AuthenticationError, UserError } from '@/lib/api/errors';
 import { env } from '@/lib/env';
 import { createFinanceTools } from '@/server/api/ai/tools';
 
 export const maxDuration = 120;
+const MAX_CHAT_MESSAGES = 100;
 
 export async function POST(request: Request) {
   if (!env.ANTHROPIC_API_KEY) {
-    return Response.json(
-      { error: 'AI assistant is not configured (missing ANTHROPIC_API_KEY).' },
-      { status: 503 },
-    );
+    return Response.json({ error: 'AI assistant is not configured.' }, { status: 503 });
   }
 
+  let ctx: ApiContext;
   try {
-    await createApiContext();
+    ctx = await createApiContext();
   } catch (error) {
     if (error instanceof AuthenticationError) {
       return Response.json({ error: 'Unauthorized' }, { status: 401 });
@@ -26,16 +25,28 @@ export async function POST(request: Request) {
     throw error;
   }
 
-  const body = (await request.json()) as { messages?: UIMessage[] };
-  if (!Array.isArray(body.messages)) {
-    return Response.json({ error: 'Invalid request body' }, { status: 400 });
+  let body: { messages?: UIMessage[] } | null;
+  try {
+    body = (await request.json()) as { messages?: UIMessage[] } | null;
+  } catch {
+    return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+  }
+  if (
+    !Array.isArray(body?.messages) ||
+    !body.messages.length ||
+    body.messages.length > MAX_CHAT_MESSAGES
+  ) {
+    return Response.json(
+      { error: `Invalid request body: expected 1–${MAX_CHAT_MESSAGES} messages.` },
+      { status: 400 },
+    );
   }
 
   const today = format(new Date(), 'yyyy-MM-dd');
   const currentMonth = today.slice(0, 7);
   const currentYear = today.slice(0, 4);
 
-  const anthropic = createAnthropic({ apiKey: env.ANTHROPIC_API_KEY });
+  const anthropic = getAnthropic();
   const modelMessages = await convertToModelMessages(body.messages);
 
   const result = streamText({
@@ -63,14 +74,25 @@ export async function POST(request: Request) {
       `- Prefer \`categorizeMerchants\` over \`categorizeTransactions\` when a merchant consistently belongs to one category.`,
     ].join('\n'),
     messages: modelMessages,
-    tools: createFinanceTools(),
+    tools: createFinanceTools(ctx),
+    maxOutputTokens: 16384,
     stopWhen: stepCountIs(12),
     providerOptions: {
       anthropic: {
-        thinking: { type: 'enabled', budgetTokens: 6000 },
+        cacheControl: { type: 'ephemeral' },
+        thinking: { type: 'adaptive' },
+        effort: 'medium',
       },
     },
   });
 
-  return result.toUIMessageStreamResponse({ sendReasoning: true });
+  return result.toUIMessageStreamResponse({
+    sendReasoning: true,
+    onError: (error) => {
+      console.error('AI chat stream error:', error);
+      return error instanceof UserError
+        ? error.message
+        : 'Something went wrong while generating a response. Please try again.';
+    },
+  });
 }

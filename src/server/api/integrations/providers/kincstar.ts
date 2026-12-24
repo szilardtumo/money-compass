@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 
 import { UserError } from '@/lib/api/errors';
 import { KincstarAccount } from '@/lib/kincstar-export';
@@ -43,10 +43,28 @@ export async function importKincstarAccount(
 
   return async (tx: DbTx) => {
     const warnings: string[] = [];
-    const otherCurrencies = data.entries.length - entries.length;
-    if (otherCurrencies) {
+    const siblings = await tx
+      .select({
+        currency: schema.integrationAccounts.currency,
+        subaccountId: schema.integrationAccounts.subaccountId,
+      })
+      .from(schema.integrationAccounts)
+      .where(
+        and(
+          eq(schema.integrationAccounts.integrationId, account.integrationId),
+          eq(schema.integrationAccounts.externalId, account.externalId),
+        ),
+      );
+    const linkedCurrencies = new Set(
+      siblings.flatMap((item) => (item.subaccountId ? item.currency : [])),
+    );
+    const skippedOther = data.entries.filter((entry) => !linkedCurrencies.has(entry.currency));
+    if (skippedOther.length) {
+      const skippedCodes = [...new Set(skippedOther.map((e) => e.currency.toUpperCase()))].join(
+        ', ',
+      );
       warnings.push(
-        `Skipped ${otherCurrencies} Kincstár rows in other currencies than ${account.currency.toUpperCase()}.`,
+        `Skipped ${skippedOther.length} Kincstár rows in unlinked or unsupported currencies (${skippedCodes}).`,
       );
     }
     if (data.unsupportedCount) {
@@ -87,6 +105,8 @@ export async function importKincstarAccount(
 }
 
 export const kincstarProvider = {
+  isBroker: true,
+  supportsCronSync: false,
   dailySyncLimit: 10,
   // The imports don't expire
   expiryWarningDays: 0,

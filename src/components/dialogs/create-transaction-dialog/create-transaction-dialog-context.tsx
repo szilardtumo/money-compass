@@ -4,7 +4,7 @@ import { ComponentProps } from 'react';
 
 import { createDialogContext } from '@/lib/create-dialog-context';
 
-import type { CreateTransactionForm } from './create-transaction-form';
+import type { CreateTransactionForm } from '../transaction-form';
 
 type DefaultValues = ComponentProps<typeof CreateTransactionForm>['defaultValues'];
 

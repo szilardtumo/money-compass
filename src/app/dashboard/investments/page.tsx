@@ -3,8 +3,7 @@ import Link from 'next/link';
 import { Suspense } from 'react';
 
 import { buttonVariants } from '@/components/ui/button';
-import { PageHeaderSlotContent } from '@/components/ui/page-header-slot';
-import { PageHeaderTitle } from '@/components/ui/page-layout';
+import { PageContent, PageHeader, PageHeaderTitle } from '@/components/ui/page-layout';
 import {
   PlaceholderArea,
   PlaceholderAreaDescription,
@@ -23,20 +22,22 @@ import { YearlyGainsCard } from './_components/yearly-gains-card';
 export default function InvestmentsPage() {
   return (
     <>
-      <PageHeaderSlotContent>
+      <PageHeader>
         <PageHeaderTitle>Investments</PageHeaderTitle>
-      </PageHeaderSlotContent>
+      </PageHeader>
 
-      <Suspense
-        fallback={
-          <>
-            <Skeleton className="h-[260px]" />
-            <Skeleton className="h-[360px]" />
-          </>
-        }
-      >
-        <InvestmentsOverview />
-      </Suspense>
+      <PageContent>
+        <Suspense
+          fallback={
+            <>
+              <Skeleton className="h-[260px]" />
+              <Skeleton className="h-[360px]" />
+            </>
+          }
+        >
+          <InvestmentsOverview />
+        </Suspense>
+      </PageContent>
     </>
   );
 }

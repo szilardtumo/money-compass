@@ -1,7 +1,6 @@
 import { DialogsProvider } from '@/components/dialogs/dialogs-provider';
 import { NavigationProgressProvider } from '@/components/navigation-progress';
-import { PageHeaderSlot, PageHeaderSlotProvider } from '@/components/ui/page-header-slot';
-import { PageContent, PageHeader, PageLayout } from '@/components/ui/page-layout';
+import { PageLayout } from '@/components/ui/page-layout';
 import { ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable';
 import { env } from '@/lib/env';
 
@@ -21,14 +20,10 @@ export default function DashboardLayout({ children, drawer }: LayoutProps<'/dash
           <ResizablePanel id="main-panel" defaultSize="80%">
             <AssistantChatProvider>
               <PageLayout>
-                <PageHeaderSlotProvider>
-                  <PageHeader className="flex items-center gap-2">
-                    <PageHeaderSlot />
-                    <AssistantSheet isConfigured={Boolean(env.ANTHROPIC_API_KEY)} />
-                  </PageHeader>
-
-                  <PageContent>{children}</PageContent>
-                </PageHeaderSlotProvider>
+                <div className="absolute top-0 right-4 z-10 flex h-14 items-center">
+                  <AssistantSheet isConfigured={Boolean(env.ANTHROPIC_API_KEY)} />
+                </div>
+                {children}
               </PageLayout>
             </AssistantChatProvider>
           </ResizablePanel>

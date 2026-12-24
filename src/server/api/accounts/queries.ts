@@ -74,9 +74,9 @@ export const getSubaccountBalances = createApiQuery<void, SubaccountBalances>(as
   const { db } = await createApiContext();
   const v = schema.portfolioValuations;
 
-  const [balances, valuations] = await Promise.all([
-    db.rls((tx) => tx.select().from(schema.balances)),
-    db.rls((tx) =>
+  const [balances, valuations] = await db.rls((tx) =>
+    Promise.all([
+      tx.select().from(schema.balances),
       tx
         .selectDistinctOn([v.subaccountId], {
           subaccountId: v.subaccountId,
@@ -84,8 +84,8 @@ export const getSubaccountBalances = createApiQuery<void, SubaccountBalances>(as
         })
         .from(v)
         .orderBy(v.subaccountId, desc(v.date)),
-    ),
-  ]);
+    ]),
+  );
   const marketValues = new Map(valuations.map((item) => [item.subaccountId, item.marketValue]));
 
   return Object.fromEntries(

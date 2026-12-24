@@ -1,7 +1,6 @@
 import { Suspense } from 'react';
 
-import { PageHeaderSlotContent } from '@/components/ui/page-header-slot';
-import { PageHeaderTitle } from '@/components/ui/page-layout';
+import { PageContent, PageHeader, PageHeaderTitle } from '@/components/ui/page-layout';
 import { Skeleton } from '@/components/ui/skeleton';
 
 import { AnalyticsContent } from './_components/analytics-content';
@@ -9,13 +8,15 @@ import { AnalyticsContent } from './_components/analytics-content';
 export default function AnalyticsPage({ searchParams }: PageProps<'/dashboard/analytics'>) {
   return (
     <>
-      <PageHeaderSlotContent>
+      <PageHeader>
         <PageHeaderTitle>Analytics</PageHeaderTitle>
-      </PageHeaderSlotContent>
+      </PageHeader>
 
-      <Suspense fallback={<Skeleton className="h-[720px]" />}>
-        <AnalyticsContent searchParams={searchParams} />
-      </Suspense>
+      <PageContent>
+        <Suspense fallback={<Skeleton className="h-[720px]" />}>
+          <AnalyticsContent searchParams={searchParams} />
+        </Suspense>
+      </PageContent>
     </>
   );
 }

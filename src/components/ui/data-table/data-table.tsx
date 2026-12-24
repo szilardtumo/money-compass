@@ -90,6 +90,7 @@ export function DataTable<TData extends RowData>({
               <TableRow
                 key={row.id}
                 data-state={row.getIsSelected() && 'selected'}
+                tabIndex={onRowClick ? 0 : undefined}
                 className={cn(onRowClick && 'cursor-pointer')}
                 onClick={
                   onRowClick &&
@@ -100,6 +101,18 @@ export function DataTable<TData extends RowData>({
                       event.currentTarget.contains(target) &&
                       !target.closest('a, button, input')
                     ) {
+                      onRowClick(row.original);
+                    }
+                  })
+                }
+                onKeyDown={
+                  onRowClick &&
+                  ((event) => {
+                    if (
+                      (event.key === 'Enter' || event.key === ' ') &&
+                      event.target === event.currentTarget
+                    ) {
+                      event.preventDefault();
                       onRowClick(row.original);
                     }
                   })
