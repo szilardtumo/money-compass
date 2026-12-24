@@ -14,7 +14,8 @@ interface DataTableResetFiltersProps<TData extends RowData> {
 export function DataTableResetFilters<TData extends RowData>({
   table,
 }: DataTableResetFiltersProps<TData>) {
-  const isFiltered = table.state.columnFilters.length > 0;
+  const isFiltered =
+    table.state.columnFilters.length > 0 || Boolean(table.state.globalFilter?.trim());
 
   if (!isFiltered) {
     return null;
@@ -26,7 +27,10 @@ export function DataTableResetFilters<TData extends RowData>({
       size="sm"
       icon={XIcon}
       iconPlacement="right"
-      onClick={() => table.resetColumnFilters()}
+      onClick={() => {
+        table.resetColumnFilters();
+        table.resetGlobalFilter();
+      }}
       className="h-8 px-2"
     >
       Reset

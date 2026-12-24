@@ -35,6 +35,8 @@ export const getIbkrIdentificationHash = (accountId: string, currency: string) =
   createHash('sha256').update(`${accountId}:${currency}`).digest('hex');
 
 export const ibkrFlexProvider = {
+  isBroker: true,
+  supportsCronSync: true,
   // A first sync takes up to 4 statements, and IBKR allows 10 requests a minute
   dailySyncLimit: 3,
   // A new token takes a few steps in IBKR's Client Portal
@@ -67,16 +69,47 @@ export const ibkrFlexProvider = {
 
     const today = new Date(formatUtcDay(new Date()));
     const statements: FlexStatement[] = [];
-    let syncedFrom = account.syncedFrom ? new Date(account.syncedFrom) : null;
+    const previousSyncedFrom = account.syncedFrom ? new Date(account.syncedFrom) : null;
+    let syncedFrom = previousSyncedFrom;
     let failedWindowWarning: string | null = null;
+
+    const fetchWindow = async (from: Date, to: Date, allowPartialFailure: boolean) => {
+      try {
+        statements.push(await fetchStatement(from, to));
+        return true;
+      } catch (error) {
+        if (
+          !allowPartialFailure ||
+          !statements.length ||
+          !(error instanceof IbkrFlexError) ||
+          error.revoked
+        ) {
+          throw error;
+        }
+        failedWindowWarning = `Couldn't download the IBKR history from ${formatUtcDay(from)} to ${formatUtcDay(to)}. The next sync tries again. ${error.message}`;
+        return false;
+      }
+    };
+
     if (syncedFrom) {
       const lastSyncedDay = new Date(formatUtcDay(account.lastSyncedAt ?? today));
-      statements.push(
-        await fetchStatement(
-          max([addDays(today, 1 - WINDOW_DAYS), addDays(lastSyncedDay, -7)]),
-          today,
-        ),
-      );
+      const catchupFrom = addDays(lastSyncedDay, -7);
+      // Walk backward from today in 365-day windows until reaching lastSyncedDay - 7d. Catch-up
+      // must reach catchupFrom without gaps so lastSyncedAt never advances past missed windows.
+      let windowTo = today;
+      while (windowTo >= catchupFrom) {
+        if (statements.length >= MAX_WINDOWS_PER_SYNC) {
+          throw new IbkrFlexError(
+            `Sync gap exceeds ${MAX_WINDOWS_PER_SYNC} years; re-link the IBKR account to backfill from scratch.`,
+          );
+        }
+        const windowFrom = max([addDays(windowTo, 1 - WINDOW_DAYS), catchupFrom]);
+        await fetchWindow(windowFrom, windowTo, false);
+        if (windowFrom <= catchupFrom) {
+          break;
+        }
+        windowTo = addDays(windowFrom, -1);
+      }
     }
     while (
       statements.length < MAX_WINDOWS_PER_SYNC &&
@@ -84,14 +117,7 @@ export const ibkrFlexProvider = {
     ) {
       const to = syncedFrom ? addDays(syncedFrom, -1) : today;
       const from = addDays(to, 1 - WINDOW_DAYS);
-      try {
-        statements.push(await fetchStatement(from, to));
-      } catch (error) {
-        // The newer windows are imported, and the next sync continues from the oldest of them
-        if (!statements.length || !(error instanceof IbkrFlexError) || error.revoked) {
-          throw error;
-        }
-        failedWindowWarning = `Couldn't download the IBKR history from ${formatUtcDay(from)} to ${formatUtcDay(to)}. The next sync tries again. ${error.message}`;
+      if (!(await fetchWindow(from, to, true))) {
         break;
       }
       syncedFrom = from;
@@ -107,6 +133,9 @@ export const ibkrFlexProvider = {
       ).values(),
     ];
     const ownEntries = entries.filter((entry) => entry.currency === account.currency);
+    const hasBackfilledOwnEntries = Boolean(
+      previousSyncedFrom && ownEntries.some((entry) => entry.date < previousSyncedFrom),
+    );
     const positions = latest.positions.filter(
       (item) => item.security.currency === account.currency,
     );
@@ -241,6 +270,7 @@ export const ibkrFlexProvider = {
         securityIds,
         cash: latest.endingCash[account.currency] ?? 0,
         broker: 'IBKR',
+        replacePriorCorrections: hasBackfilledOwnEntries,
       });
 
       await tx

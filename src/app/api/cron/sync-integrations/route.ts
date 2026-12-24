@@ -2,7 +2,8 @@ import { isPast } from 'date-fns';
 import { isNotNull } from 'drizzle-orm';
 import type { NextRequest } from 'next/server';
 
-import { env } from '@/lib/env';
+import { isValidCronRequest } from '@/lib/api/cron';
+import { integrationProviders } from '@/server/api/integrations/providers';
 import { syncAccount } from '@/server/api/integrations/sync';
 import { enrichMerchants } from '@/server/api/merchants/categorize';
 import { getAdminDb, schema } from '@/server/db';
@@ -11,8 +12,7 @@ import { getAdminDb, schema } from '@/server/db';
 export const maxDuration = 300;
 
 export async function GET(request: NextRequest) {
-  const authHeader = request.headers.get('authorization');
-  if (authHeader !== `Bearer ${env.CRON_SECRET}`) {
+  if (!isValidCronRequest(request)) {
     return Response.json({ success: false, error: 'Unauthorized' }, { status: 401 });
   }
 
@@ -27,8 +27,7 @@ export async function GET(request: NextRequest) {
     ({ integration }) =>
       !integration.revokedAt &&
       !isPast(integration.expiresAt) &&
-      // The Kincstár accounts update only by importing files
-      integration.provider !== 'kincstar',
+      integrationProviders[integration.provider].supportsCronSync,
   );
   const results = await Promise.allSettled(
     activeAccounts.map((account) => syncAccount(account, transaction, 'cron')),

@@ -20,6 +20,7 @@ export const merchants = pgTable(
     // Names that differ only in case belong to the same merchant
     uniqueIndex('merchants_user_id_lower_name_index').on(table.userId, sql`lower(${table.name})`),
     index().on(table.categoryId),
+    index().on(table.userId, table.autoCheckedAt),
     pgPolicy('merchants_allow_all_for_owner_policy', {
       as: 'permissive',
       for: 'all',

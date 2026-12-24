@@ -24,6 +24,31 @@ import { getMainCurrencyWithConverter } from '../currencies/queries';
 
 const t = schema.transactions;
 
+function rollupTotals(
+  dailyTotals: TransactionTotal[],
+  bucket: 'day' | 'month' | 'year',
+): TransactionTotal[] {
+  if (bucket === 'day') {
+    return dailyTotals;
+  }
+  const bucketLength = { month: 7, year: 4 }[bucket];
+  const totals = new Map<string, TransactionTotal>();
+  for (const row of dailyTotals) {
+    const keyBucket = row.bucket.slice(0, bucketLength);
+    const key = [keyBucket, row.side, row.category?.id, row.merchant?.id].join('|');
+    const total = totals.get(key) ?? {
+      ...row,
+      bucket: keyBucket,
+      amount: 0,
+      transactionCount: 0,
+    };
+    totals.set(key, total);
+    total.amount += row.amount;
+    total.transactionCount += row.transactionCount;
+  }
+  return [...totals.values()];
+}
+
 /**
  * Sums the transactions by day, month or year, where they count in analytics, category and merchant,
  * in the main currency. The pages that show totals over time build on it.
@@ -141,23 +166,16 @@ export const getAnalytics = createApiQuery<{ period: string; subaccountIds?: str
         : getChartMonths(input.period).map((month) => parsePeriod(month));
     const ranges = [...chartPeriods, ...comparePeriods].map(getPeriodRange);
     const paceMonths = period.unit === 'month' ? [previous, period] : [];
+    const pacePrefixes = new Set(paceMonths.map(formatPeriodParam));
 
-    const [{ mainCurrency, totals: rows }, pace] = await Promise.all([
-      getTotals({
-        from: new Date(Math.min(...ranges.map((range) => range.start.getTime()))).toISOString(),
-        to: new Date(Math.max(...ranges.map((range) => range.end.getTime()))).toISOString(),
-        bucket: period.unit,
-        subaccountIds: input.subaccountIds,
-      }),
-      paceMonths.length
-        ? getTotals({
-            from: getPeriodRange(previous).start.toISOString(),
-            to: getPeriodRange(period).end.toISOString(),
-            bucket: 'day',
-            subaccountIds: input.subaccountIds,
-          })
-        : null,
-    ]);
+    // Fetch once via cached getTotals (daily for monthly views so pace reuses the same converted rows)
+    const { mainCurrency, totals: fetchedTotals } = await getTotals({
+      from: new Date(Math.min(...ranges.map((range) => range.start.getTime()))).toISOString(),
+      to: new Date(Math.max(...ranges.map((range) => range.end.getTime()))).toISOString(),
+      bucket: paceMonths.length ? 'day' : period.unit,
+      subaccountIds: input.subaccountIds,
+    });
+    const rows = paceMonths.length ? rollupTotals(fetchedTotals, period.unit) : fetchedTotals;
 
     const currentParam = formatPeriodParam(period);
     const compareParams = new Set(comparePeriods.map(formatPeriodParam));
@@ -237,9 +255,11 @@ export const getAnalytics = createApiQuery<{ period: string; subaccountIds?: str
     // The running total of each day of the months, until today
     const today = new Date().toISOString().slice(0, 10);
     const spentByDay = new Map<string, number>();
-    for (const row of pace?.totals ?? []) {
-      if (row.side === 'spending') {
-        spentByDay.set(row.bucket, (spentByDay.get(row.bucket) ?? 0) - row.amount);
+    if (pacePrefixes.size) {
+      for (const row of fetchedTotals) {
+        if (row.side === 'spending' && pacePrefixes.has(row.bucket.slice(0, 7))) {
+          spentByDay.set(row.bucket, (spentByDay.get(row.bucket) ?? 0) - row.amount);
+        }
       }
     }
     const [previousDays, days] = paceMonths.map((month) => {

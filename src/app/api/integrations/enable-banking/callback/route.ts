@@ -10,15 +10,19 @@ export async function GET(request: NextRequest) {
   try {
     const { state, ...auth } = JSON.parse(request.cookies.get(AUTH_COOKIE)?.value ?? '{}') as {
       state?: string;
+      userId?: string;
       integrationId?: string;
       logoUrl?: string;
     };
     const code = searchParams.get('code');
 
+    if (!state || state !== searchParams.get('state')) {
+      throw new UserError('The bank authorization expired. Please try again.');
+    }
     if (searchParams.has('error')) {
       throw new UserError(searchParams.get('error_description') || searchParams.get('error')!);
     }
-    if (!code || !state || state !== searchParams.get('state')) {
+    if (!code) {
       throw new UserError('The bank authorization expired. Please try again.');
     }
 

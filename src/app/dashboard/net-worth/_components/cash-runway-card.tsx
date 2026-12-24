@@ -23,8 +23,11 @@ export async function CashRunwayCard({ className }: { className?: string }) {
       0,
     ),
   );
-  const spending = counted.reduce((total, item) => total + item.spending, 0) / counted.length;
-  const runway = (cash / spending).toLocaleString('en-US', { maximumFractionDigits: 1 });
+  const spending = counted.length
+    ? counted.reduce((total, item) => total + item.spending, 0) / counted.length
+    : 0;
+  const runway =
+    spending > 0 ? (cash / spending).toLocaleString('en-US', { maximumFractionDigits: 1 }) : '0';
   const format = (value: number) =>
     formatCurrency(value, mainCurrency, { maximumFractionDigits: 0 });
 
@@ -39,8 +42,9 @@ export async function CashRunwayCard({ className }: { className?: string }) {
           {spending > 0 ? `${runway} month${runway === '1' ? '' : 's'}` : 'No spending yet'}
         </Metric>
         <p className="text-sm text-muted-foreground">
-          {format(cash)} in checking accounts, {format(spending)} spent in an average month of the
-          last {counted.length}
+          {counted.length
+            ? `${format(cash)} in checking accounts, ${format(spending)} spent in an average month of the last ${counted.length}`
+            : `${format(cash)} in checking accounts`}
         </p>
       </CardContent>
     </Card>

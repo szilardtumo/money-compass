@@ -3,8 +3,10 @@ import 'server-only';
 import { and, eq, notInArray, sql } from 'drizzle-orm';
 import { after } from 'next/server';
 
+import { createApiContext } from '@/lib/api';
+import { UserError } from '@/lib/api/errors';
 import * as enableBanking from '@/lib/enable-banking';
-import { getDb, schema } from '@/server/db';
+import { schema } from '@/server/db';
 
 export const AUTH_COOKIE = 'integration_auth';
 export const CALLBACK_PATH = '/api/integrations/enable-banking/callback';
@@ -15,8 +17,13 @@ export const CALLBACK_PATH = '/api/integrations/enable-banking/callback';
  */
 export async function saveSession(
   code: string,
-  { integrationId, logoUrl }: { integrationId?: string; logoUrl?: string },
+  { userId, integrationId, logoUrl }: { userId?: string; integrationId?: string; logoUrl?: string },
 ) {
+  const { db, userId: currentUserId } = await createApiContext();
+  if (!userId || userId !== currentUserId) {
+    throw new UserError('The signed-in account changed during authorization. Please try again.');
+  }
+
   const session = await enableBanking.createSession(code);
   const values = {
     provider: 'enable_banking' as const,
@@ -28,10 +35,14 @@ export async function saveSession(
     revokedAt: null,
   };
 
-  const db = await getDb();
   const oldSessionId = await db.rls(async (tx) => {
     const old = integrationId
-      ? await tx.query.integrations.findFirst({ where: eq(schema.integrations.id, integrationId) })
+      ? await tx.query.integrations.findFirst({
+          where: and(
+            eq(schema.integrations.id, integrationId),
+            eq(schema.integrations.provider, 'enable_banking'),
+          ),
+        })
       : undefined;
 
     const [integration] = old

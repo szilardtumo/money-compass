@@ -30,6 +30,9 @@ export async function StaleBalancesAlert() {
     account.subaccounts.flatMap((subaccount) => {
       const dates = [balances[subaccount.id]?.lastTransactionDate, syncedAt.get(subaccount.id)];
       const updatedAt = Math.max(...dates.map((date) => (date ? new Date(date).getTime() : 0)));
+      if (!updatedAt) {
+        return [];
+      }
       const days = differenceInDays(now, updatedAt);
       return subaccount.balance.originalValue && days > 30
         ? [{ id: subaccount.id, name: `${account.name} (${subaccount.name})`, days }]

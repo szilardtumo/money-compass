@@ -12,7 +12,7 @@ export function CreateTransactionButton() {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <Button size="icon" onClick={() => openDialog()}>
+        <Button size="icon" aria-label="Add new transaction" onClick={() => openDialog()}>
           <PlusIcon className="size-4" />
         </Button>
       </TooltipTrigger>

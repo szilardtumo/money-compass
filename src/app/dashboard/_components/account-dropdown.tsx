@@ -1,11 +1,8 @@
 'use client';
 
 import { ChevronDownIcon, LogOutIcon, MoonIcon, SunIcon } from 'lucide-react';
-import { useRouter } from 'next/navigation';
 import { useTheme } from 'next-themes';
-import { useCallback } from 'react';
 
-import { useSupabaseAuth } from '@/components/providers/supabase-client-provider';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
 import {
@@ -23,21 +20,22 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { useActionWithToast } from '@/hooks/useActionWithToast';
 import { Profile } from '@/lib/types/profiles.types';
+import { apiActions } from '@/server/api/actions';
 
 interface AccountDropdownProps {
   profile: Profile;
 }
 
 export function AccountDropdown({ profile }: AccountDropdownProps) {
-  const supabaseAuth = useSupabaseAuth();
-  const router = useRouter();
   const { theme, setTheme, systemTheme } = useTheme();
-
-  const handleLogout = useCallback(async () => {
-    await supabaseAuth.signOut();
-    router.refresh();
-  }, [router, supabaseAuth]);
+  const { execute: signOut } = useActionWithToast(apiActions.profiles.signOut, {
+    errorToast: ({ errorMessage }) => ({
+      title: 'Failed to log out',
+      description: errorMessage,
+    }),
+  });
 
   const displayedName = profile.name ?? profile.email ?? 'Account';
   const initials = displayedName
@@ -100,7 +98,7 @@ export function AccountDropdown({ profile }: AccountDropdownProps) {
           </DropdownMenuPortal>
         </DropdownMenuSub>
         <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={handleLogout}>
+        <DropdownMenuItem onSelect={() => signOut()}>
           <LogOutIcon className="size-4 mr-2" />
           Log out
         </DropdownMenuItem>

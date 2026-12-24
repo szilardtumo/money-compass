@@ -1,7 +1,6 @@
 import { Suspense } from 'react';
 
-import { PageHeaderSlotContent } from '@/components/ui/page-header-slot';
-import { PageHeaderTitle } from '@/components/ui/page-layout';
+import { PageContent, PageHeader, PageHeaderTitle } from '@/components/ui/page-layout';
 import { Skeleton } from '@/components/ui/skeleton';
 
 import { CategoriesList } from './_components/categories-list';
@@ -9,13 +8,15 @@ import { CategoriesList } from './_components/categories-list';
 export default function CategoriesPage() {
   return (
     <>
-      <PageHeaderSlotContent>
+      <PageHeader>
         <PageHeaderTitle>Categories</PageHeaderTitle>
-      </PageHeaderSlotContent>
+      </PageHeader>
 
-      <Suspense fallback={<Skeleton className="h-[650px] w-full" />}>
-        <CategoriesList />
-      </Suspense>
+      <PageContent>
+        <Suspense fallback={<Skeleton className="h-[650px] w-full" />}>
+          <CategoriesList />
+        </Suspense>
+      </PageContent>
     </>
   );
 }

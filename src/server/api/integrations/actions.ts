@@ -39,7 +39,7 @@ import { enrichMerchants } from '../merchants/categorize';
  */
 export const startIntegrationAuth = authenticatedActionClient
   .inputSchema(startIntegrationAuthSchema)
-  .action(async ({ parsedInput: { institution: selected, integrationId } }) => {
+  .action(async ({ parsedInput: { institution: selected, integrationId }, ctx }) => {
     const institution = (await getInstitutions()).find(
       (item) => item.name === selected.name && item.country === selected.country,
     );
@@ -49,10 +49,25 @@ export const startIntegrationAuth = authenticatedActionClient
       });
     }
 
+    if (integrationId) {
+      const existing = await ctx.db.rls((tx) =>
+        tx.query.integrations.findFirst({
+          where: and(
+            eq(schema.integrations.id, integrationId),
+            eq(schema.integrations.provider, 'enable_banking'),
+          ),
+          columns: { id: true },
+        }),
+      );
+      if (!existing) {
+        throw new NotFoundError('bank integration', integrationId);
+      }
+    }
+
     const state = randomUUID();
     (await cookies()).set(
       AUTH_COOKIE,
-      JSON.stringify({ state, integrationId, logoUrl: institution.logoUrl }),
+      JSON.stringify({ state, userId: ctx.userId, integrationId, logoUrl: institution.logoUrl }),
       {
         httpOnly: true,
         secure: process.env.NODE_ENV === 'production',
@@ -62,11 +77,16 @@ export const startIntegrationAuth = authenticatedActionClient
       },
     );
 
+    const origin = (await headers()).get('origin');
+    if (!origin) {
+      throw new UserError('Missing request origin. Please try again.');
+    }
+
     const url = await enableBanking.startAuthorization({
       institution: selected,
       validUntil: addSeconds(new Date(), institution.maxConsentSeconds),
       state,
-      redirectUrl: new URL(CALLBACK_PATH, (await headers()).get('origin') ?? undefined).href,
+      redirectUrl: new URL(CALLBACK_PATH, origin).href,
     });
 
     return { url };
@@ -166,20 +186,28 @@ async function createInvestmentSubaccounts(
         .values({ name: accountName, category: 'investment' })
         .returning({ id: schema.accounts.id })
     )[0].id;
-  for (const item of unlinked) {
-    const [subaccount] = await tx
-      .insert(schema.subaccounts)
-      .values({
+  const insertedSubaccounts = await tx
+    .insert(schema.subaccounts)
+    .values(
+      unlinked.map((item) => ({
         accountId,
         name: `${item.externalId} ${item.currency.toUpperCase()}`,
         currency: item.currency,
-      })
-      .returning({ id: schema.subaccounts.id });
-    await tx
-      .update(schema.integrationAccounts)
-      .set({ subaccountId: subaccount.id, linkedAt: new Date(), syncedFrom: null })
-      .where(eq(schema.integrationAccounts.id, item.id));
-  }
+      })),
+    )
+    .returning({ id: schema.subaccounts.id });
+  await Promise.all(
+    unlinked.map((item, index) =>
+      tx
+        .update(schema.integrationAccounts)
+        .set({
+          subaccountId: insertedSubaccounts[index].id,
+          linkedAt: new Date(),
+          syncedFrom: null,
+        })
+        .where(eq(schema.integrationAccounts.id, item.id)),
+    ),
+  );
   return unlinked.length;
 }
 
@@ -204,12 +232,16 @@ export const importKincstar = authenticatedActionClient
   .inputSchema(importKincstarSchema)
   .action(async ({ parsedInput: { files, integrationId }, ctx }) => {
     // SheetJS is large, and only this action needs it
-    const { parseKincstarExports } = await import('@/lib/kincstar-export');
+    const [{ parseKincstarExports }, currencies] = await Promise.all([
+      import('@/lib/kincstar-export'),
+      getCurrencies(),
+    ]);
     const { clientId, accounts: exports } = parseKincstarExports(
       await Promise.all(
         files.map(async (file) => ({ name: file.name, data: await file.arrayBuffer() })),
       ),
     );
+    const supported = new Set(currencies.map((currency) => currency.id));
 
     // Two users may import the same login, and the external IDs are unique across users
     const externalId = `kincstar_${ctx.userId}_${clientId}`;
@@ -242,19 +274,34 @@ export const importKincstar = authenticatedActionClient
           set: { revokedAt: null },
         })
         .returning({ id: schema.integrations.id });
-      const added = await tx
-        .insert(schema.integrationAccounts)
-        .values(
-          exports.map((item) => ({
-            integrationId: integration.id,
-            externalId: item.accountNumber,
-            identificationHash: item.accountNumber,
-            name: item.name,
-            currency: 'huf',
-          })),
-        )
-        .onConflictDoNothing()
-        .returning({ id: schema.integrationAccounts.id });
+
+      // Provision one integration account per (accountNumber, currency) found in the exports so
+      // EUR bonds (PEMÁP) and EURO cash aren't silently dropped. Keep the legacy hash for HUF.
+      const accountRows = exports.flatMap((item) => {
+        const itemCurrencies = [
+          ...new Set([
+            ...Object.keys(item.cash),
+            ...item.entries.map((entry) => entry.currency),
+            ...item.positions.map((pos) => pos.security.currency),
+          ]),
+        ].filter((currency) => supported.has(currency));
+        const finalCurrencies = itemCurrencies.length ? itemCurrencies : ['huf'];
+        return finalCurrencies.map((currency) => ({
+          integrationId: integration.id,
+          externalId: item.accountNumber,
+          identificationHash:
+            currency === 'huf' ? item.accountNumber : `${item.accountNumber}:${currency}`,
+          name: currency === 'huf' ? item.name : `${item.name} (${currency.toUpperCase()})`,
+          currency,
+        }));
+      });
+      const added = accountRows.length
+        ? await tx
+            .insert(schema.integrationAccounts)
+            .values(accountRows)
+            .onConflictDoNothing()
+            .returning({ id: schema.integrationAccounts.id })
+        : [];
       // Only the new accounts, so an account the user unlinked stays unlinked
       await createInvestmentSubaccounts(
         tx,
@@ -271,14 +318,16 @@ export const importKincstar = authenticatedActionClient
 
     try {
       for (const item of exports) {
-        const account = accounts.find((row) => row.externalId === item.accountNumber)!;
-        // The user unlinked it
-        if (!account.subaccountId) {
-          continue;
+        const matchingAccounts = accounts.filter((row) => row.externalId === item.accountNumber);
+        for (const account of matchingAccounts) {
+          // The user unlinked it
+          if (!account.subaccountId) {
+            continue;
+          }
+          await syncAccount(account, ctx.db.rls, 'manual', (linked) =>
+            importKincstarAccount(linked, item),
+          );
         }
-        await syncAccount(account, ctx.db.rls, 'manual', (linked) =>
-          importKincstarAccount(linked, item),
-        );
       }
     } finally {
       revalidatePath('/dashboard', 'layout');
@@ -292,11 +341,12 @@ export const deleteIntegration = authenticatedActionClient
       tx.delete(schema.integrations).where(eq(schema.integrations.id, integrationId)).returning(),
     );
 
-    if (integration?.provider === 'enable_banking') {
+    const onDelete = integration && integrationProviders[integration.provider].onDelete;
+    if (integration && onDelete) {
       after(() =>
-        enableBanking
-          .deleteSession(integration.externalId)
-          .catch((error) => console.error('Failed to close the bank session:', error)),
+        onDelete(integration.externalId).catch((error) =>
+          console.error('Failed to close the provider session:', error),
+        ),
       );
     }
 
@@ -335,7 +385,7 @@ export const setIntegrationAccountLink = authenticatedActionClient
           .set({ subaccountId: null, linkedAt: null })
           .where(eq(schema.integrationAccounts.subaccountId, subaccountId));
 
-        if (account.integration.provider !== 'enable_banking') {
+        if (integrationProviders[account.integration.provider].isBroker) {
           await tx
             .delete(schema.transactions)
             .where(
@@ -392,14 +442,15 @@ export const syncIntegration = authenticatedActionClient
     if (!integration) {
       throw new NotFoundError('integration', integrationId);
     }
-    if (integration.provider === 'kincstar') {
-      throw new UserError('WebKincstár accounts update by importing exports.');
+    const provider = integrationProviders[integration.provider];
+    if (!provider.supportsCronSync) {
+      throw new UserError('This integration updates by importing files.');
     }
     if (integration.revokedAt || isPast(integration.expiresAt)) {
       throw new UserError('The access to the bank ended. Renew it to sync again.');
     }
 
-    const { dailySyncLimit } = integrationProviders[integration.provider];
+    const { dailySyncLimit } = provider;
     const linked = integration.accounts.filter((account) => account.subaccountId);
     if (!linked.length) {
       throw new UserError('Link at least one account before syncing.');

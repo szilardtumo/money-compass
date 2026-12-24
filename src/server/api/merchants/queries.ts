@@ -23,24 +23,28 @@ export const getMerchants = createApiQuery<void, Merchant[]>(async () => {
   const months = getChartMonths(year);
   const { start, end } = getPeriodRange(parsePeriod(year));
 
-  const [merchants, stats, { totals }] = await Promise.all([
+  const [[merchants, stats], { totals }] = await Promise.all([
     db.rls((tx) =>
-      tx
-        .select({ id: schema.merchants.id, name: schema.merchants.name, category: categoryColumns })
-        .from(schema.merchants)
-        .leftJoin(schema.categories, eq(schema.categories.id, schema.merchants.categoryId)),
-    ),
-    db.rls((tx) =>
-      tx
-        .select({
-          merchantId: t.merchantId,
-          key: t.merchantKey,
-          transactionCount: count(t.id),
-          lastSeen: max(t.startedDate),
-        })
-        .from(t)
-        .where(isNotNull(t.merchantId))
-        .groupBy(t.merchantId, t.merchantKey),
+      Promise.all([
+        tx
+          .select({
+            id: schema.merchants.id,
+            name: schema.merchants.name,
+            category: categoryColumns,
+          })
+          .from(schema.merchants)
+          .leftJoin(schema.categories, eq(schema.categories.id, schema.merchants.categoryId)),
+        tx
+          .select({
+            merchantId: t.merchantId,
+            key: t.merchantKey,
+            transactionCount: count(t.id),
+            lastSeen: max(t.startedDate),
+          })
+          .from(t)
+          .where(isNotNull(t.merchantId))
+          .groupBy(t.merchantId, t.merchantKey),
+      ]),
     ),
     getTotals({ from: start.toISOString(), to: end.toISOString(), bucket: 'month' }),
   ]);

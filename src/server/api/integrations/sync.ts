@@ -118,33 +118,50 @@ export async function syncAccount(
       .insert(schema.integrationSyncLogs)
       .values({ accountId: account.id, userId: account.userId, trigger, ...values });
 
+  let accountMissing = false;
   try {
     const write = await (sync ?? provider.sync)({ ...account, subaccountId, linkedAt });
     const { importedCount } = await transaction(async (tx) => {
-      // Waits for a concurrent sync of the account, so the writes below see its correction
-      await tx
-        .select({ id: schema.integrationAccounts.id })
+      // Waits for a concurrent sync of the account and re-reads its state so daily limits, links,
+      // and syncCount stay consistent under concurrent clicks or cron overlaps.
+      const [current] = await tx
+        .select({
+          subaccountId: schema.integrationAccounts.subaccountId,
+          linkedAt: schema.integrationAccounts.linkedAt,
+          lastSyncedAt: schema.integrationAccounts.lastSyncedAt,
+          syncCount: schema.integrationAccounts.syncCount,
+        })
         .from(schema.integrationAccounts)
         .where(eq(schema.integrationAccounts.id, account.id))
         .for('update');
+      if (!current) {
+        accountMissing = true;
+        throw new UserError('The bank account was removed while syncing.');
+      }
+      if (current.subaccountId !== subaccountId || !current.linkedAt) {
+        throw new UserError('The account link changed while syncing. Please try again.');
+      }
+
+      const currentSyncCount = getTodaySyncCount({ ...account, ...current });
+      if (currentSyncCount >= provider.dailySyncLimit) {
+        throw new UserError(
+          `The bank account was already synced ${provider.dailySyncLimit} times today.`,
+        );
+      }
 
       const result = await write(tx);
 
       await tx
         .update(schema.integrationAccounts)
-        .set({ lastSyncedAt: new Date(), syncCount: syncCount + 1 })
+        .set({ lastSyncedAt: new Date(), syncCount: currentSyncCount + 1 })
         .where(eq(schema.integrationAccounts.id, account.id));
       await log(tx, result);
       return result;
     });
 
-    // The holdings are valued from the stored valuations, which would otherwise wait for the
-    // morning job. A failure here leaves that job to catch up and doesn't fail the sync. A broker
-    // also writes the day's prices, which change the value without new transactions.
-    if (
-      importedCount ||
-      (account.integration.provider !== 'enable_banking' && trigger === 'manual')
-    ) {
+    // Manual syncs revalue immediately so holdings update without waiting for the morning
+    // update-investments cron. Cron syncs leave prices & revaluation to that dedicated job.
+    if (trigger === 'manual' && (importedCount || provider.isBroker)) {
       try {
         if (importedCount) {
           await updateSecurityPrices({ subaccountId });
@@ -156,15 +173,20 @@ export async function syncAccount(
     }
   } catch (error) {
     const revoked = provider.isRevokedError(error);
-    await transaction(async (tx) => {
-      await log(tx, { error: error instanceof Error ? error.message : String(error) });
-      if (revoked) {
-        await tx
-          .update(schema.integrations)
-          .set({ revokedAt: new Date() })
-          .where(eq(schema.integrations.id, account.integrationId));
-      }
-    });
+    if (!accountMissing) {
+      const message = (error instanceof Error ? error.message : String(error))
+        .replace(/([?&]t=)[^&\s]+/gi, '$1[redacted]')
+        .slice(0, 500);
+      await transaction(async (tx) => {
+        await log(tx, { error: message });
+        if (revoked) {
+          await tx
+            .update(schema.integrations)
+            .set({ revokedAt: new Date() })
+            .where(eq(schema.integrations.id, account.integrationId));
+        }
+      });
+    }
     throw revoked ? new UserError('The access to the bank ended. Renew it to sync again.') : error;
   }
 }

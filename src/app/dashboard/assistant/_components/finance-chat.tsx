@@ -1,7 +1,7 @@
 'use client';
 
-import { Chat, useChat } from '@ai-sdk/react';
-import { DefaultChatTransport, UIMessage } from 'ai';
+import { useChat } from '@ai-sdk/react';
+import { UIMessage } from 'ai';
 import { cn } from 'cn';
 import {
   AlertTriangleIcon,
@@ -21,8 +21,8 @@ import {
   WrenchIcon,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
-import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
-import Markdown from 'react-markdown';
+import { FormEvent, useEffect, useRef, useState } from 'react';
+import Markdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
 import { useAssistantChat } from '@/app/dashboard/_components/assistant-chat-provider';
@@ -51,8 +51,7 @@ import {
   MessageScrollerProvider,
   MessageScrollerViewport,
 } from '@/components/ui/message-scroller';
-import { PageHeaderSlotContent } from '@/components/ui/page-header-slot';
-import { PageHeaderTitle } from '@/components/ui/page-layout';
+import { PageContent, PageHeader, PageHeaderTitle } from '@/components/ui/page-layout';
 import {
   Trace,
   TraceCollapsible,
@@ -315,21 +314,37 @@ function TraceSummary({ steps, streaming }: { steps: MessagePart[]; streaming: b
   const runningReasoning = steps.find(
     (part) => part.type === 'reasoning' && part.state === 'streaming',
   );
+  const hasFailedTool = toolSteps.some(
+    (part) =>
+      part.state === 'output-error' ||
+      (part.state === 'output-available' && getToolOutputError(part.output) !== null),
+  );
 
   const isRunning = streaming && (Boolean(runningTool) || Boolean(runningReasoning));
   const activeLabel = runningTool
     ? (TOOL_LABELS[getToolName(runningTool)]?.running ?? `Running ${getToolName(runningTool)}`)
     : runningReasoning
       ? 'Thinking'
-      : `Analyzed using ${toolSteps.length} ${toolSteps.length === 1 ? 'query' : 'queries'}`;
+      : toolSteps.length === 0
+        ? 'Thought'
+        : `Analyzed using ${toolSteps.length} ${toolSteps.length === 1 ? 'query' : 'queries'}`;
 
   return (
     <Trace className="mb-1">
       <TraceCollapsible open={open} onOpenChange={setOpen}>
         <TraceCollapsibleTrigger>
-          <TraceLine status={isRunning ? 'running' : undefined} className="text-xs">
+          <TraceLine
+            status={isRunning ? 'running' : hasFailedTool ? 'error' : undefined}
+            className="text-xs"
+          >
             <TraceIcon>
-              {isRunning ? <LoaderCircleIcon className="animate-spin" /> : <CircleCheckIcon />}
+              {isRunning ? (
+                <LoaderCircleIcon className="animate-spin" />
+              ) : hasFailedTool ? (
+                <AlertTriangleIcon />
+              ) : (
+                <CircleCheckIcon />
+              )}
             </TraceIcon>
             <TraceTitle>{activeLabel}</TraceTitle>
           </TraceLine>
@@ -364,62 +379,55 @@ function TraceSummary({ steps, streaming }: { steps: MessagePart[]; streaming: b
   );
 }
 
+const REMARK_PLUGINS = [remarkGfm];
+
+const MARKDOWN_COMPONENTS: Components = {
+  h1: ({ children }) => (
+    <h2 className="mt-6 mb-2 text-lg font-semibold tracking-tight text-foreground">{children}</h2>
+  ),
+  h2: ({ children }) => (
+    <h3 className="mt-7 mb-2.5 border-b pb-1.5 text-base font-semibold tracking-tight text-foreground">
+      {children}
+    </h3>
+  ),
+  h3: ({ children }) => (
+    <h4 className="mt-5 mb-1.5 text-sm font-semibold text-foreground">{children}</h4>
+  ),
+  p: ({ children }) => <p className="leading-7">{children}</p>,
+  ul: ({ children }) => <ul className="list-disc space-y-2 pl-5">{children}</ul>,
+  ol: ({ children }) => <ol className="list-decimal space-y-2 pl-5">{children}</ol>,
+  li: ({ children }) => <li className="leading-7">{children}</li>,
+  strong: ({ children }) => <strong className="font-semibold text-foreground">{children}</strong>,
+  hr: () => <hr className="my-6 border-border" />,
+  code: ({ children }) => (
+    <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground">
+      {children}
+    </code>
+  ),
+  blockquote: ({ children }) => (
+    <blockquote className="my-4 rounded-r-lg border-l-2 border-primary/50 bg-muted/40 px-4 py-2.5 text-sm text-muted-foreground">
+      {children}
+    </blockquote>
+  ),
+  table: ({ children }) => (
+    <div className="my-4 overflow-x-auto rounded-lg border">
+      <table className="w-full border-collapse text-left text-sm tabular-nums">{children}</table>
+    </div>
+  ),
+  thead: ({ children }) => <thead className="border-b bg-muted/50">{children}</thead>,
+  tr: ({ children }) => <tr className="border-b last:border-b-0 hover:bg-muted/30">{children}</tr>,
+  th: ({ children }) => (
+    <th className="px-3.5 py-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground">
+      {children}
+    </th>
+  ),
+  td: ({ children }) => <td className="px-3.5 py-2.5">{children}</td>,
+};
+
 function ChatMarkdown({ content }: { content: string }) {
   return (
     <div className="space-y-4 text-[15px] leading-7 break-words text-foreground/90 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0">
-      <Markdown
-        remarkPlugins={[remarkGfm]}
-        components={{
-          h1: ({ children }) => (
-            <h2 className="mt-6 mb-2 text-lg font-semibold tracking-tight text-foreground">
-              {children}
-            </h2>
-          ),
-          h2: ({ children }) => (
-            <h3 className="mt-7 mb-2.5 border-b pb-1.5 text-base font-semibold tracking-tight text-foreground">
-              {children}
-            </h3>
-          ),
-          h3: ({ children }) => (
-            <h4 className="mt-5 mb-1.5 text-sm font-semibold text-foreground">{children}</h4>
-          ),
-          p: ({ children }) => <p className="leading-7">{children}</p>,
-          ul: ({ children }) => <ul className="list-disc space-y-2 pl-5">{children}</ul>,
-          ol: ({ children }) => <ol className="list-decimal space-y-2 pl-5">{children}</ol>,
-          li: ({ children }) => <li className="leading-7">{children}</li>,
-          strong: ({ children }) => (
-            <strong className="font-semibold text-foreground">{children}</strong>
-          ),
-          hr: () => <hr className="my-6 border-border" />,
-          code: ({ children }) => (
-            <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground">
-              {children}
-            </code>
-          ),
-          blockquote: ({ children }) => (
-            <blockquote className="my-4 rounded-r-lg border-l-2 border-primary/50 bg-muted/40 px-4 py-2.5 text-sm text-muted-foreground">
-              {children}
-            </blockquote>
-          ),
-          table: ({ children }) => (
-            <div className="my-4 overflow-x-auto rounded-lg border">
-              <table className="w-full border-collapse text-left text-sm tabular-nums">
-                {children}
-              </table>
-            </div>
-          ),
-          thead: ({ children }) => <thead className="border-b bg-muted/50">{children}</thead>,
-          tr: ({ children }) => (
-            <tr className="border-b last:border-b-0 hover:bg-muted/30">{children}</tr>
-          ),
-          th: ({ children }) => (
-            <th className="px-3.5 py-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground">
-              {children}
-            </th>
-          ),
-          td: ({ children }) => <td className="px-3.5 py-2.5">{children}</td>,
-        }}
-      >
+      <Markdown remarkPlugins={REMARK_PLUGINS} components={MARKDOWN_COMPONENTS}>
         {content}
       </Markdown>
     </div>
@@ -428,11 +436,27 @@ function ChatMarkdown({ content }: { content: string }) {
 
 function CopyReplyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
+  const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timeoutRef.current) {
+        clearTimeout(timeoutRef.current);
+      }
+    };
+  }, []);
 
   const handleCopy = async () => {
-    await navigator.clipboard.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      if (timeoutRef.current) {
+        clearTimeout(timeoutRef.current);
+      }
+      timeoutRef.current = setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // Clipboard API may be unavailable in insecure contexts
+    }
   };
 
   return (
@@ -453,48 +477,41 @@ interface FinanceChatProps {
   isConfigured: boolean;
   /** Render inside a drawer/sheet without owning the page header */
   embedded?: boolean;
-  /** Optional persistent Chat instance so state survives sheet close/reopen */
-  chat?: Chat<UIMessage>;
 }
 
-export function FinanceChat({ isConfigured, embedded = false, chat }: FinanceChatProps) {
+export function FinanceChat({ isConfigured, embedded = false }: FinanceChatProps) {
   const router = useRouter();
-  const sharedChat = useAssistantChat();
-  const activeChat = chat ?? sharedChat ?? undefined;
+  const { chat, refreshedToolCalls } = useAssistantChat();
   const [input, setInput] = useState('');
   const formRef = useRef<HTMLFormElement>(null);
-  const refreshedToolCallsRef = useRef<Set<string>>(new Set());
-  const transport = useMemo(() => new DefaultChatTransport({ api: '/api/chat' }), []);
-  const { messages, sendMessage, setMessages, status, stop, error, clearError } = useChat(
-    activeChat ? { chat: activeChat } : { transport },
-  );
+  const { messages, sendMessage, regenerate, setMessages, status, stop, error, clearError } =
+    useChat({ chat });
 
   // Refresh the active dashboard route whenever a mutation tool succeeds
   useEffect(() => {
+    const latest = messages.at(-1);
+    if (!latest || latest.role !== 'assistant') {
+      return;
+    }
     let shouldRefresh = false;
-    for (const message of messages) {
-      if (message.role !== 'assistant') {
+    for (const part of latest.parts) {
+      if (!isToolPart(part) || part.state !== 'output-available') {
         continue;
       }
-      for (const part of message.parts) {
-        if (!isToolPart(part) || part.state !== 'output-available') {
-          continue;
-        }
-        const toolName = getToolName(part);
-        if (!MUTATION_TOOLS.has(toolName) || getToolOutputError(part.output) !== null) {
-          continue;
-        }
-        const callKey = part.toolCallId ?? `${message.id}:${toolName}`;
-        if (!refreshedToolCallsRef.current.has(callKey)) {
-          refreshedToolCallsRef.current.add(callKey);
-          shouldRefresh = true;
-        }
+      const toolName = getToolName(part);
+      if (!MUTATION_TOOLS.has(toolName) || getToolOutputError(part.output) !== null) {
+        continue;
+      }
+      const callKey = part.toolCallId ?? `${latest.id}:${toolName}`;
+      if (!refreshedToolCalls.has(callKey)) {
+        refreshedToolCalls.add(callKey);
+        shouldRefresh = true;
       }
     }
     if (shouldRefresh) {
       router.refresh();
     }
-  }, [messages, router]);
+  }, [messages, refreshedToolCalls, router]);
 
   const busy = status === 'submitted' || status === 'streaming';
   const canSend = input.trim().length > 0 && isConfigured && !busy;
@@ -510,6 +527,7 @@ export function FinanceChat({ isConfigured, embedded = false, chat }: FinanceCha
     if (!trimmed || !isConfigured || busy) {
       return;
     }
+    clearError();
     setInput('');
     void sendMessage({ text: trimmed });
   };
@@ -521,209 +539,229 @@ export function FinanceChat({ isConfigured, embedded = false, chat }: FinanceCha
     }
   };
 
-  return (
-    <MessageScrollerProvider>
-      {!embedded && (
-        <PageHeaderSlotContent>
-          <PageHeaderTitle>Assistant</PageHeaderTitle>
-          {messages.length > 0 && (
-            <Button variant="outline" size="sm" icon={RotateCcwIcon} onClick={resetChat}>
-              New chat
-            </Button>
-          )}
-        </PageHeaderSlotContent>
+  const chatBody = (
+    <div
+      className={cn(
+        'mx-auto flex w-full max-w-3xl flex-col gap-3',
+        embedded ? 'h-full min-h-0' : 'h-[calc(100dvh-5.5rem)]',
+      )}
+    >
+      {embedded && messages.length > 0 && (
+        <div className="flex justify-end">
+          <Button
+            variant="ghost"
+            size="sm"
+            icon={RotateCcwIcon}
+            className="h-7 px-2 text-xs text-muted-foreground"
+            onClick={resetChat}
+          >
+            New chat
+          </Button>
+        </div>
+      )}
+      {!isConfigured && (
+        <Alert>
+          <AlertTriangleIcon />
+          <AlertTitle>AI assistant not configured</AlertTitle>
+          <AlertDescription>
+            An administrator needs to configure the AI provider to enable insights and chat.
+          </AlertDescription>
+        </Alert>
       )}
 
-      <div
-        className={cn(
-          'mx-auto flex w-full max-w-3xl flex-col gap-3',
-          embedded ? 'h-full min-h-0' : 'h-[calc(100dvh-5.5rem)]',
-        )}
-      >
-        {embedded && messages.length > 0 && (
-          <div className="flex justify-end">
-            <Button
-              variant="ghost"
-              size="sm"
-              icon={RotateCcwIcon}
-              className="h-7 px-2 text-xs text-muted-foreground"
-              onClick={resetChat}
-            >
-              New chat
-            </Button>
-          </div>
-        )}
-        {!isConfigured && (
-          <Alert>
-            <AlertTriangleIcon />
-            <AlertTitle>AI assistant not configured</AlertTitle>
-            <AlertDescription>
-              Set <code className="font-mono text-xs">ANTHROPIC_API_KEY</code> in your environment
-              to enable AI insights and chat.
-            </AlertDescription>
-          </Alert>
-        )}
-
-        {error && (
-          <Alert variant="destructive">
-            <AlertTriangleIcon />
-            <AlertTitle>Something went wrong</AlertTitle>
-            <AlertDescription>{error.message}</AlertDescription>
-          </Alert>
-        )}
-
-        <div className="min-h-0 flex-1">
-          {messages.length === 0 ? (
-            <Empty className="h-full border-0 p-2 sm:p-6">
-              <EmptyHeader className="max-w-md">
-                <EmptyMedia variant="icon">
-                  <SparklesIcon />
-                </EmptyMedia>
-                <EmptyTitle>Financial insights & assistant</EmptyTitle>
-                <EmptyDescription>
-                  Pick a quick insight below, ask any question about your finances, or ask me to
-                  categorize merchants, clean up uncategorized spend, or organize trips.
-                </EmptyDescription>
-              </EmptyHeader>
-
-              <div
-                className={cn(
-                  'grid w-full grid-cols-1 gap-2.5 text-left sm:grid-cols-2',
-                  !embedded && 'lg:grid-cols-3',
-                )}
+      {error && (
+        <Alert variant="destructive">
+          <AlertTriangleIcon />
+          <AlertTitle>Something went wrong</AlertTitle>
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+            <span>{error.message}</span>
+            {messages.length > 0 && !busy && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                icon={RotateCcwIcon}
+                onClick={() => {
+                  clearError();
+                  void regenerate();
+                }}
               >
-                {QUICK_INSIGHTS.map((item) => (
-                  <button
-                    key={item.title}
-                    type="button"
-                    disabled={!isConfigured || busy}
-                    onClick={() => submitPrompt(item.prompt)}
-                    className="flex flex-col gap-1.5 rounded-xl border bg-card p-3.5 text-left transition-colors hover:border-primary/40 hover:bg-accent/50 disabled:pointer-events-none disabled:opacity-50"
-                  >
-                    <div className="flex items-center gap-2 text-sm font-medium">
-                      <item.icon className="size-4 shrink-0 text-primary" />
-                      {item.title}
-                    </div>
-                    <p className="text-xs text-muted-foreground">{item.description}</p>
-                  </button>
-                ))}
-              </div>
-            </Empty>
-          ) : (
-            <MessageScroller>
-              <MessageScrollerViewport>
-                <MessageScrollerContent aria-busy={busy} className="gap-6 px-1 py-4">
-                  {messages.map((message) => {
-                    if (message.role === 'user') {
-                      return (
-                        <MessageScrollerItem key={message.id} messageId={message.id} scrollAnchor>
-                          <Message align="end">
-                            <MessageContent>
-                              <Bubble align="end" variant="muted">
-                                <BubbleContent className="whitespace-pre-wrap">
-                                  {getMessageText(message)}
-                                </BubbleContent>
-                              </Bubble>
-                            </MessageContent>
-                          </Message>
-                        </MessageScrollerItem>
-                      );
-                    }
+                Retry
+              </Button>
+            )}
+          </AlertDescription>
+        </Alert>
+      )}
 
-                    const streaming = busy && message === messages.at(-1);
-                    const steps = message.parts.filter(
-                      (part) => part.type === 'reasoning' || isToolPart(part),
-                    );
-                    const reply = getMessageText(message);
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        {messages.length === 0 ? (
+          <Empty className="h-full border-0 p-2 sm:p-6">
+            <EmptyHeader className="max-w-md">
+              <EmptyMedia variant="icon">
+                <SparklesIcon />
+              </EmptyMedia>
+              <EmptyTitle>Financial insights & assistant</EmptyTitle>
+              <EmptyDescription>
+                Pick a quick insight below, ask any question about your finances, or ask me to
+                categorize merchants, clean up uncategorized spend, or organize trips.
+              </EmptyDescription>
+            </EmptyHeader>
 
+            <div
+              className={cn(
+                'grid w-full grid-cols-1 gap-2.5 text-left sm:grid-cols-2',
+                !embedded && 'lg:grid-cols-3',
+              )}
+            >
+              {QUICK_INSIGHTS.map((item) => (
+                <button
+                  key={item.title}
+                  type="button"
+                  disabled={!isConfigured || busy}
+                  onClick={() => submitPrompt(item.prompt)}
+                  className="flex flex-col gap-1.5 rounded-xl border bg-card p-3.5 text-left transition-colors hover:border-primary/40 hover:bg-accent/50 disabled:pointer-events-none disabled:opacity-50"
+                >
+                  <div className="flex items-center gap-2 text-sm font-medium">
+                    <item.icon className="size-4 shrink-0 text-primary" />
+                    {item.title}
+                  </div>
+                  <p className="text-xs text-muted-foreground">{item.description}</p>
+                </button>
+              ))}
+            </div>
+          </Empty>
+        ) : (
+          <MessageScroller>
+            <MessageScrollerViewport>
+              <MessageScrollerContent aria-busy={busy} className="gap-6 px-1 py-4">
+                {messages.map((message) => {
+                  if (message.role === 'user') {
                     return (
-                      <MessageScrollerItem key={message.id} messageId={message.id}>
-                        <Message>
-                          <MessageContent className="gap-3">
-                            {steps.length > 0 && (
-                              <TraceSummary steps={steps} streaming={streaming} />
-                            )}
-                            {reply ? (
-                              <ChatMarkdown content={reply} />
-                            ) : (
-                              streaming &&
-                              steps.length === 0 && (
-                                <Trace>
-                                  <TraceLine status="running" className="text-xs">
-                                    <TraceIcon>
-                                      <LoaderCircleIcon className="animate-spin" />
-                                    </TraceIcon>
-                                    <TraceTitle>Thinking</TraceTitle>
-                                  </TraceLine>
-                                </Trace>
-                              )
-                            )}
-                            {reply && !streaming && (
-                              <MessageFooter className="px-0">
-                                <CopyReplyButton text={reply} />
-                              </MessageFooter>
-                            )}
+                      <MessageScrollerItem key={message.id} messageId={message.id} scrollAnchor>
+                        <Message align="end">
+                          <MessageContent>
+                            <Bubble align="end" variant="muted">
+                              <BubbleContent className="whitespace-pre-wrap">
+                                {getMessageText(message)}
+                              </BubbleContent>
+                            </Bubble>
                           </MessageContent>
                         </Message>
                       </MessageScrollerItem>
                     );
-                  })}
-                </MessageScrollerContent>
-              </MessageScrollerViewport>
-              <MessageScrollerButton />
-            </MessageScroller>
-          )}
-        </div>
+                  }
 
-        <form ref={formRef} onSubmit={handleSubmit} className="shrink-0">
-          <InputGroup>
-            <InputGroupTextarea
-              value={input}
-              onChange={(event) => setInput(event.target.value)}
-              disabled={!isConfigured}
-              placeholder="Ask about your spending, outliers, net worth, or investments..."
-              aria-label="Message"
-              className="min-h-14"
-              onKeyDown={(event) => {
-                if (event.nativeEvent.isComposing) {
-                  return;
-                }
-                if (event.key === 'Enter' && !event.shiftKey) {
-                  event.preventDefault();
-                  formRef.current?.requestSubmit();
-                }
-              }}
-            />
-            <InputGroupAddon align="block-end" className="pt-1">
-              {busy ? (
-                <InputGroupButton
-                  type="button"
-                  variant="secondary"
-                  size="icon-sm"
-                  onClick={stop}
-                  aria-label="Stop generating"
-                  className="ml-auto"
-                >
-                  <SquareIcon />
-                  <span className="sr-only">Stop</span>
-                </InputGroupButton>
-              ) : (
-                <InputGroupButton
-                  type="submit"
-                  variant="default"
-                  size="icon-sm"
-                  disabled={!canSend}
-                  aria-label="Send message"
-                  className="ml-auto"
-                >
-                  <ArrowUpIcon />
-                  <span className="sr-only">Send</span>
-                </InputGroupButton>
-              )}
-            </InputGroupAddon>
-          </InputGroup>
-        </form>
+                  const streaming = busy && message === messages.at(-1);
+                  const steps = message.parts.filter(
+                    (part) => part.type === 'reasoning' || isToolPart(part),
+                  );
+                  const reply = getMessageText(message);
+
+                  return (
+                    <MessageScrollerItem key={message.id} messageId={message.id}>
+                      <Message>
+                        <MessageContent className="gap-3">
+                          {steps.length > 0 && <TraceSummary steps={steps} streaming={streaming} />}
+                          {reply ? (
+                            <ChatMarkdown content={reply} />
+                          ) : (
+                            streaming &&
+                            steps.length === 0 && (
+                              <Trace>
+                                <TraceLine status="running" className="text-xs">
+                                  <TraceIcon>
+                                    <LoaderCircleIcon className="animate-spin" />
+                                  </TraceIcon>
+                                  <TraceTitle>Thinking</TraceTitle>
+                                </TraceLine>
+                              </Trace>
+                            )
+                          )}
+                          {reply && !streaming && (
+                            <MessageFooter className="px-0">
+                              <CopyReplyButton text={reply} />
+                            </MessageFooter>
+                          )}
+                        </MessageContent>
+                      </Message>
+                    </MessageScrollerItem>
+                  );
+                })}
+              </MessageScrollerContent>
+            </MessageScrollerViewport>
+            <MessageScrollerButton />
+          </MessageScroller>
+        )}
       </div>
+
+      <form ref={formRef} onSubmit={handleSubmit} className="shrink-0">
+        <InputGroup>
+          <InputGroupTextarea
+            value={input}
+            onChange={(event) => setInput(event.target.value)}
+            disabled={!isConfigured}
+            placeholder="Ask about your spending, outliers, net worth, or investments..."
+            aria-label="Message"
+            className="min-h-14"
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) {
+                return;
+              }
+              if (event.key === 'Enter' && !event.shiftKey) {
+                event.preventDefault();
+                formRef.current?.requestSubmit();
+              }
+            }}
+          />
+          <InputGroupAddon align="block-end" className="pt-1">
+            {busy ? (
+              <InputGroupButton
+                type="button"
+                variant="secondary"
+                size="icon-sm"
+                onClick={stop}
+                aria-label="Stop generating"
+                className="ml-auto"
+              >
+                <SquareIcon />
+                <span className="sr-only">Stop</span>
+              </InputGroupButton>
+            ) : (
+              <InputGroupButton
+                type="submit"
+                variant="default"
+                size="icon-sm"
+                disabled={!canSend}
+                aria-label="Send message"
+                className="ml-auto"
+              >
+                <ArrowUpIcon />
+                <span className="sr-only">Send</span>
+              </InputGroupButton>
+            )}
+          </InputGroupAddon>
+        </InputGroup>
+      </form>
+    </div>
+  );
+
+  return (
+    <MessageScrollerProvider>
+      {embedded ? (
+        chatBody
+      ) : (
+        <>
+          <PageHeader className="pr-4">
+            <PageHeaderTitle>Assistant</PageHeaderTitle>
+            {messages.length > 0 && (
+              <Button variant="outline" size="sm" icon={RotateCcwIcon} onClick={resetChat}>
+                New chat
+              </Button>
+            )}
+          </PageHeader>
+          <PageContent>{chatBody}</PageContent>
+        </>
+      )}
     </MessageScrollerProvider>
   );
 }

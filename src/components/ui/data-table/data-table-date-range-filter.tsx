@@ -24,6 +24,7 @@ import { Button } from '@/components/ui/button';
 import { Calendar } from '@/components/ui/calendar';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Separator } from '@/components/ui/separator';
+import { useBreakpoint } from '@/hooks/useBreakpoint';
 import { formatDateRange } from '@/lib/utils/formatters';
 
 import { DataTableFeatures } from './use-data-table';
@@ -93,6 +94,7 @@ export function DataTableDateRangeFilter<TData extends RowData>({
   const column = table.getColumn(columnId)!;
   const value = column.getFilterValue() as DateRange | undefined;
 
+  const isSm = useBreakpoint('sm');
   const today = startOfToday();
   const [month, setMonth] = useState<Date>(() =>
     value?.from ? startOfMonth(value.from) : subMonths(startOfMonth(today), 1),
@@ -165,7 +167,7 @@ export function DataTableDateRangeFilter<TData extends RowData>({
           </div>
           <Calendar
             mode="range"
-            numberOfMonths={2}
+            numberOfMonths={isSm ? 2 : 1}
             captionLayout="dropdown"
             startMonth={new Date(2000, 0)}
             endMonth={new Date(today.getFullYear() + 1, 11)}

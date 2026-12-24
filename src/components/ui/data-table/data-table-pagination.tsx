@@ -29,7 +29,10 @@ export function DataTablePagination<TData extends RowData>({
 }: DataTablePaginationProps<TData>) {
   return (
     <div
-      className={cn('flex items-center justify-between sm:justify-end gap-4 lg:gap-8', className)}
+      className={cn(
+        'flex flex-wrap items-center justify-between gap-4 sm:justify-end lg:gap-8',
+        className,
+      )}
     >
       <div className="flex items-center gap-2">
         <p className="text-sm font-medium">Rows per page</p>
@@ -39,7 +42,7 @@ export function DataTablePagination<TData extends RowData>({
             table.setPageSize(Number(value));
           }}
         >
-          <SelectTrigger className="h-8 w-[70px]">
+          <SelectTrigger className="h-8 w-[70px]" aria-label="Rows per page">
             <SelectValue placeholder={table.state.pagination.pageSize} />
           </SelectTrigger>
           <SelectContent side="top">
@@ -52,7 +55,7 @@ export function DataTablePagination<TData extends RowData>({
         </Select>
       </div>
       <div className="w-[100px] text-center text-sm font-medium">
-        Page {table.state.pagination.pageIndex + 1} of {table.getPageCount()}
+        Page {table.state.pagination.pageIndex + 1} of {Math.max(1, table.getPageCount())}
       </div>
       <Pagination className="w-fit m-0">
         <PaginationContent>

@@ -74,6 +74,24 @@ const toSecurity = (series: string, currency: string): KincstarSecurity => ({
   kind: 'bond',
 });
 
+/** Parses WebKincstár dates sent as "YYYY.MM.DD" text or positive numeric Excel serial dates */
+function toDate(value: string | number | undefined) {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    const parsed = XLSX.SSF.parse_date_code(value);
+    if (parsed && parsed.d > 0) {
+      return new Date(Date.UTC(parsed.y, parsed.m - 1, parsed.d));
+    }
+  }
+  const iso = String(value ?? '')
+    .slice(0, 10)
+    .replaceAll('.', '-');
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    throw new UserError(`Couldn't read the date "${value}" from the export.`);
+  }
+  return date;
+}
+
 /** Numbers come as numbers, or as text like "2 000 000" and "99.8741%" */
 function toNumber(row: Row, column: string) {
   const value = row[column];
@@ -186,7 +204,7 @@ export function parseKincstarExports(files: { name: string; data: ArrayBuffer }[
         currency,
         type,
         amount: type === 'buy' || type === 'withdrawal' ? -value : value,
-        date: new Date(String(row['Értéknap']).slice(0, 10).replaceAll('.', '-')),
+        date: toDate(row['Értéknap']),
         description: CASH_NAMES.has(series) ? rawType : `${rawType}: ${series}`,
         trade: faceValue
           ? {

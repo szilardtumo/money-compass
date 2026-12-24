@@ -2,21 +2,27 @@ import 'server-only';
 
 import { tool } from 'ai';
 import { format, startOfMonth, subMonths } from 'date-fns';
-import { eq, inArray } from 'drizzle-orm';
+import { count, eq, max, min, sql } from 'drizzle-orm';
 import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
 
-import { createApiContext } from '@/lib/api';
+import { ApiContext } from '@/lib/api';
+import { NotFoundError } from '@/lib/api/errors';
 import { Transaction } from '@/lib/types/transactions.types';
 import { formatUtcDay } from '@/lib/utils/formatters';
 import { formatPeriodParam, getPeriodRange, parsePeriod, shiftPeriod } from '@/lib/utils/periods';
+import { analyticsSide, joinCategory, transactionMonth } from '@/server/api/categories/joins';
 import {
-  findMerchantByName,
-  lockMerchants,
-  mergeMerchant,
-} from '@/server/api/merchants/categorize';
+  createCategoryInTx,
+  createTripInTx,
+  renameMerchantInTx,
+  setMerchantsCategoryInTx,
+  setTransactionsCategoryInTx,
+  setTransactionsTripInTx,
+} from '@/server/api/mutations';
 import { apiQueries } from '@/server/api/queries';
-import { schema } from '@/server/db';
+import { DbTx, schema } from '@/server/db';
+import { isUniqueConstraintError } from '@/server/db/errors';
 
 function getTransactionSide(tx: Transaction): 'income' | 'spending' | 'excluded' {
   if (tx.excluded || tx.category?.kind === 'excluded') {
@@ -31,19 +37,44 @@ function getTransactionSide(tx: Transaction): 'income' | 'spending' | 'excluded'
   return 'spending';
 }
 
-const CATEGORY_COLORS = [
-  '#06b6d4',
-  '#10b981',
-  '#f472b6',
-  '#fb923c',
-  '#a3e635',
-  '#818cf8',
-  '#facc15',
-  '#2dd4bf',
-];
+async function findCategory(tx: DbTx, categoryId: string) {
+  const [category] = await tx
+    .select({ id: schema.categories.id, name: schema.categories.name })
+    .from(schema.categories)
+    .where(eq(schema.categories.id, categoryId));
+  return category ?? null;
+}
 
 function round2(value: number) {
   return Math.round(value * 100) / 100;
+}
+
+function exclusiveEndIso(date: string) {
+  const end = new Date(`${date}T00:00:00.000Z`);
+  end.setUTCDate(end.getUTCDate() + 1);
+  return end.toISOString();
+}
+
+function aggregateTotalsByBucket(
+  totals: { bucket: string; side: string; amount: number; transactionCount: number }[],
+) {
+  const byBucket = new Map<string, { income: number; spending: number; count: number }>();
+  for (const row of totals) {
+    // Skip transfers, exchanges, top-ups, and balance corrections
+    if (row.side === 'excluded') {
+      continue;
+    }
+    const entry = byBucket.get(row.bucket) ?? { income: 0, spending: 0, count: 0 };
+    if (row.side === 'income') {
+      entry.income += row.amount;
+    } else {
+      // Spending rows are negative; refunds on spending side are positive and reduce spending
+      entry.spending += -row.amount;
+    }
+    entry.count += row.transactionCount;
+    byBucket.set(row.bucket, entry);
+  }
+  return [...byBucket.entries()].sort(([a], [b]) => a.localeCompare(b));
 }
 
 function median(values: number[]) {
@@ -56,53 +87,67 @@ function median(values: number[]) {
 }
 
 /**
- * Read-only financial tools backed by the user's RLS-protected queries.
+ * Financial read and safe-write tools backed by the user's RLS-protected queries.
  * Every monetary figure is returned in the user's main currency at each transaction day's rate.
  */
-export function createFinanceTools() {
+export function createFinanceTools(ctx: ApiContext) {
+  const { db, userId } = ctx;
   return {
     getDataCoverage: tool({
       description:
         'Check the actual date range of recorded transactions, monthly transaction counts over the last 24 months, and the latest transaction date per account. Always call this first when doing a yearly, multi-month, or overall review so you know if recent months are incomplete or unsynced.',
       inputSchema: z.object({}),
       execute: async () => {
-        const [accounts, { data: transactions }] = await Promise.all([
+        const t = schema.transactions;
+        const [accounts, subaccountBalances, [[bounds], monthlyRows]] = await Promise.all([
           apiQueries.accounts.getAccounts(),
-          apiQueries.transactions.getTransactions({ pageSize: null }),
+          apiQueries.accounts.getSubaccountBalances(),
+          db.rls((tx) =>
+            Promise.all([
+              tx
+                .select({
+                  total: count(),
+                  earliest: min(t.startedDate),
+                  latest: max(t.startedDate),
+                })
+                .from(t),
+              joinCategory(
+                tx
+                  .select({
+                    month: transactionMonth.as('month'),
+                    side: analyticsSide.as('side'),
+                    count: count(),
+                  })
+                  .from(t)
+                  .$dynamic(),
+              ).groupBy(sql`month`, sql`side`),
+            ]),
+          ),
         ]);
 
-        if (!transactions.length) {
+        if (!bounds?.total || !bounds.earliest || !bounds.latest) {
           return { totalTransactions: 0, earliestDate: null, latestDate: null, monthlyCounts: [] };
         }
 
-        const earliestDate = formatUtcDay(transactions.at(-1)!.startedDate);
-        const latestDate = formatUtcDay(transactions[0].startedDate);
+        const earliestDate = formatUtcDay(bounds.earliest);
+        const latestDate = formatUtcDay(bounds.latest);
 
         const byMonth = new Map<
           string,
           { total: number; counted: number; income: number; spending: number }
         >();
-        const latestBySubaccount = new Map<string, string>();
-
-        for (const tx of transactions) {
-          const day = formatUtcDay(tx.startedDate);
-          const month = day.slice(0, 7);
-          const entry = byMonth.get(month) ?? { total: 0, counted: 0, income: 0, spending: 0 };
-          entry.total += 1;
-          const side = getTransactionSide(tx);
-          if (side !== 'excluded') {
-            entry.counted += 1;
-            if (side === 'income') {
-              entry.income += 1;
+        for (const row of monthlyRows) {
+          const entry = byMonth.get(row.month) ?? { total: 0, counted: 0, income: 0, spending: 0 };
+          entry.total += row.count;
+          if (row.side !== 'excluded') {
+            entry.counted += row.count;
+            if (row.side === 'income') {
+              entry.income += row.count;
             } else {
-              entry.spending += 1;
+              entry.spending += row.count;
             }
           }
-          byMonth.set(month, entry);
-
-          if (!latestBySubaccount.has(tx.subaccountId)) {
-            latestBySubaccount.set(tx.subaccountId, day);
-          }
+          byMonth.set(row.month, entry);
         }
 
         // Build a contiguous calendar-month sequence up to the current month so zero-transaction months are detected
@@ -141,12 +186,14 @@ export function createFinanceTools() {
           subaccounts: account.subaccounts.map((sub) => ({
             name: sub.name,
             currency: sub.originalCurrency,
-            latestTransactionDate: latestBySubaccount.get(sub.id) ?? null,
+            latestTransactionDate: subaccountBalances[sub.id]?.lastTransactionDate
+              ? formatUtcDay(subaccountBalances[sub.id].lastTransactionDate)
+              : null,
           })),
         }));
 
         return {
-          totalTransactions: transactions.length,
+          totalTransactions: bounds.total,
           earliestDate,
           latestDate,
           medianMonthlyCountedTransactions: round2(medianMonthlyCount),
@@ -298,45 +345,30 @@ export function createFinanceTools() {
       description:
         'Get aggregated income and spending totals (excluding internal transfers, exchanges, and balance corrections) bucketed by month or year over any date range, plus top categories with active month counts. Ideal for multi-month, multi-year, or overall analysis.',
       inputSchema: z.object({
-        fromDate: z.string().describe('Start date in YYYY-MM-DD format (inclusive)'),
-        toDate: z.string().describe('End date in YYYY-MM-DD format (inclusive)'),
+        fromDate: z.iso.date().describe('Start date in YYYY-MM-DD format (inclusive)'),
+        toDate: z.iso.date().describe('End date in YYYY-MM-DD format (inclusive)'),
         bucket: z.enum(['month', 'year']).default('month'),
-        categoryId: z.string().optional().describe('Optional category UUID to filter by'),
-        merchantId: z.string().optional().describe('Optional merchant UUID to filter by'),
+        categoryId: z.uuid().optional().describe('Optional category UUID to filter by'),
+        merchantId: z.uuid().optional().describe('Optional merchant UUID to filter by'),
       }),
       execute: async ({ fromDate, toDate, bucket, categoryId, merchantId }) => {
-        const endExclusive = new Date(`${toDate}T00:00:00.000Z`);
-        endExclusive.setUTCDate(endExclusive.getUTCDate() + 1);
-
         const { mainCurrency, totals } = await apiQueries.analytics.getTotals({
           from: `${fromDate}T00:00:00.000Z`,
-          to: endExclusive.toISOString(),
+          to: exclusiveEndIso(toDate),
           bucket,
           categoryId,
           merchantId,
         });
 
-        const byBucket = new Map<string, { income: number; spending: number; count: number }>();
         const byCategory = new Map<
           string,
           { name: string; side: string; amount: number; count: number; buckets: Set<string> }
         >();
 
         for (const row of totals) {
-          // Skip transfers, exchanges, top-ups, and balance corrections
           if (row.side === 'excluded') {
             continue;
           }
-
-          const entry = byBucket.get(row.bucket) ?? { income: 0, spending: 0, count: 0 };
-          if (row.side === 'income') {
-            entry.income += row.amount;
-          } else {
-            // Spending rows are negative; refunds on spending side are positive and reduce spending
-            entry.spending += -row.amount;
-          }
-          entry.count += row.transactionCount;
-          byBucket.set(row.bucket, entry);
 
           const catKey = `${row.side}:${row.category?.id ?? 'uncategorized'}`;
           const catEntry = byCategory.get(catKey) ?? {
@@ -352,19 +384,17 @@ export function createFinanceTools() {
           byCategory.set(catKey, catEntry);
         }
 
-        const series = [...byBucket.entries()]
-          .sort(([a], [b]) => a.localeCompare(b))
-          .map(([period, values]) => ({
-            period,
-            income: round2(values.income),
-            spending: round2(values.spending),
-            net: round2(values.income - values.spending),
-            savingsRatePercent:
-              values.income > 0
-                ? round2(((values.income - values.spending) / values.income) * 100)
-                : null,
-            transactionCount: values.count,
-          }));
+        const series = aggregateTotalsByBucket(totals).map(([period, values]) => ({
+          period,
+          income: round2(values.income),
+          spending: round2(values.spending),
+          net: round2(values.income - values.spending),
+          savingsRatePercent:
+            values.income > 0
+              ? round2(((values.income - values.spending) / values.income) * 100)
+              : null,
+          transactionCount: values.count,
+        }));
 
         const totalIncome = round2(series.reduce((sum, item) => sum + item.income, 0));
         const totalSpending = round2(series.reduce((sum, item) => sum + item.spending, 0));
@@ -401,53 +431,34 @@ export function createFinanceTools() {
       description:
         'Get the month-by-month spending/income timeline for a specific category or merchant over the last 24+ months. Use this to verify when a recurring cost (like rent, salary, or a subscription) started, stopped, or genuinely changed price.',
       inputSchema: z.object({
-        categoryId: z.string().optional().describe('Category UUID'),
-        merchantId: z.string().optional().describe('Merchant UUID'),
-        fromDate: z
-          .string()
+        categoryId: z.uuid().optional().describe('Category UUID'),
+        merchantId: z.uuid().optional().describe('Merchant UUID'),
+        fromDate: z.iso
+          .date()
           .optional()
           .describe('Start date YYYY-MM-DD (defaults to 24 months ago)'),
-        toDate: z.string().optional().describe('End date YYYY-MM-DD (defaults to today)'),
+        toDate: z.iso.date().optional().describe('End date YYYY-MM-DD (defaults to today)'),
       }),
       execute: async ({ categoryId, merchantId, fromDate, toDate }) => {
         if (!categoryId && !merchantId) {
           return { error: 'Provide either categoryId or merchantId.' };
         }
         const defaultFrom = format(startOfMonth(subMonths(new Date(), 23)), 'yyyy-MM-dd');
-        const end = toDate ? new Date(`${toDate}T00:00:00.000Z`) : new Date();
-        end.setUTCDate(end.getUTCDate() + 1);
 
         const { mainCurrency, totals } = await apiQueries.analytics.getTotals({
           from: `${fromDate ?? defaultFrom}T00:00:00.000Z`,
-          to: end.toISOString(),
+          to: exclusiveEndIso(toDate ?? formatUtcDay(new Date())),
           bucket: 'month',
           categoryId,
           merchantId,
         });
 
-        const byMonth = new Map<string, { spending: number; income: number; count: number }>();
-        for (const row of totals) {
-          if (row.side === 'excluded') {
-            continue;
-          }
-          const entry = byMonth.get(row.bucket) ?? { spending: 0, income: 0, count: 0 };
-          if (row.side === 'income') {
-            entry.income += row.amount;
-          } else {
-            entry.spending += -row.amount;
-          }
-          entry.count += row.transactionCount;
-          byMonth.set(row.bucket, entry);
-        }
-
-        const months = [...byMonth.entries()]
-          .sort(([a], [b]) => a.localeCompare(b))
-          .map(([month, v]) => ({
-            month,
-            spending: round2(v.spending),
-            income: round2(v.income),
-            transactionCount: v.count,
-          }));
+        const months = aggregateTotalsByBucket(totals).map(([month, v]) => ({
+          month,
+          spending: round2(v.spending),
+          income: round2(v.income),
+          transactionCount: v.count,
+        }));
 
         return {
           mainCurrency,
@@ -463,13 +474,13 @@ export function createFinanceTools() {
       description:
         'Find statistical spending outliers (transactions >= 2.5x their category median) and list top or filtered transactions in a date range. Set uncategorizedOnly=true to find uncategorized transactions to clean up. Returns transaction IDs and merchant IDs so you can categorize or tag them.',
       inputSchema: z.object({
-        fromDate: z
-          .string()
+        fromDate: z.iso
+          .date()
           .optional()
           .describe('Start date YYYY-MM-DD (defaults to 12 months ago)'),
-        toDate: z.string().optional().describe('End date YYYY-MM-DD (defaults to today)'),
-        categoryId: z.string().optional().describe('Optional category UUID'),
-        merchantId: z.string().optional().describe('Optional merchant UUID'),
+        toDate: z.iso.date().optional().describe('End date YYYY-MM-DD (defaults to today)'),
+        categoryId: z.uuid().optional().describe('Optional category UUID'),
+        merchantId: z.uuid().optional().describe('Optional merchant UUID'),
         uncategorizedOnly: z
           .boolean()
           .optional()
@@ -496,6 +507,7 @@ export function createFinanceTools() {
           categoryId: uncategorizedOnly ? null : categoryId,
           merchantId,
           countedInAnalytics: true,
+          includeMerchantCounts: false,
           pageSize: null,
         });
 
@@ -724,25 +736,17 @@ export function createFinanceTools() {
         categoryId: z.uuid().nullable().describe('Target category UUID, or null to uncategorize'),
       }),
       execute: async ({ merchantIds, categoryId }) => {
-        const { db } = await createApiContext();
         const result = await db.rls(async (tx) => {
           let categoryName: string | null = null;
           if (categoryId) {
-            const [cat] = await tx
-              .select({ id: schema.categories.id, name: schema.categories.name })
-              .from(schema.categories)
-              .where(eq(schema.categories.id, categoryId));
+            const cat = await findCategory(tx, categoryId);
             if (!cat) {
               return { error: 'Category not found.' };
             }
             categoryName = cat.name;
           }
 
-          const updated = await tx
-            .update(schema.merchants)
-            .set({ categoryId, autoCheckedAt: new Date() })
-            .where(inArray(schema.merchants.id, merchantIds))
-            .returning({ id: schema.merchants.id, name: schema.merchants.name });
+          const updated = await setMerchantsCategoryInTx(tx, { merchantIds, categoryId });
 
           return {
             updatedCount: updated.length,
@@ -751,7 +755,9 @@ export function createFinanceTools() {
           };
         });
 
-        revalidatePath('/dashboard', 'layout');
+        if (!('error' in result)) {
+          revalidatePath('/dashboard', 'layout');
+        }
         return result;
       },
     }),
@@ -767,25 +773,17 @@ export function createFinanceTools() {
           .describe('Target category UUID, or null to clear the transaction override'),
       }),
       execute: async ({ transactionIds, categoryId }) => {
-        const { db } = await createApiContext();
         const result = await db.rls(async (tx) => {
           let categoryName: string | null = null;
           if (categoryId) {
-            const [cat] = await tx
-              .select({ id: schema.categories.id, name: schema.categories.name })
-              .from(schema.categories)
-              .where(eq(schema.categories.id, categoryId));
+            const cat = await findCategory(tx, categoryId);
             if (!cat) {
               return { error: 'Category not found.' };
             }
             categoryName = cat.name;
           }
 
-          const updated = await tx
-            .update(schema.transactions)
-            .set({ categoryId })
-            .where(inArray(schema.transactions.id, transactionIds))
-            .returning({ id: schema.transactions.id });
+          const updated = await setTransactionsCategoryInTx(tx, { transactionIds, categoryId });
 
           return {
             updatedCount: updated.length,
@@ -793,7 +791,9 @@ export function createFinanceTools() {
           };
         });
 
-        revalidatePath('/dashboard', 'layout');
+        if (!('error' in result)) {
+          revalidatePath('/dashboard', 'layout');
+        }
         return result;
       },
     }),
@@ -806,37 +806,23 @@ export function createFinanceTools() {
         name: z.string().trim().min(1).max(100).describe('New merchant display name'),
       }),
       execute: async ({ merchantId, name }) => {
-        const { db, userId } = await createApiContext();
-        const result = await db.rls(async (tx) => {
-          await lockMerchants(tx, userId);
-          const [merchant] = await tx
-            .select({
-              id: schema.merchants.id,
-              name: schema.merchants.name,
-              categoryId: schema.merchants.categoryId,
-            })
-            .from(schema.merchants)
-            .where(eq(schema.merchants.id, merchantId));
-          if (!merchant) {
+        let result;
+        try {
+          result = await db.rls(async (tx) => {
+            const { previousName, mergedInto } = await renameMerchantInTx(tx, userId, {
+              merchantId,
+              name,
+            });
+            return mergedInto
+              ? { renamedFrom: previousName, mergedInto: mergedInto.name }
+              : { renamedFrom: previousName, renamedTo: name };
+          });
+        } catch (error) {
+          if (error instanceof NotFoundError) {
             return { error: 'Merchant not found.' };
           }
-
-          const other = await findMerchantByName(tx, userId, name);
-          if (other && other.id !== merchant.id) {
-            await mergeMerchant(tx, merchant, other);
-            await tx
-              .update(schema.merchants)
-              .set({ autoCheckedAt: new Date() })
-              .where(eq(schema.merchants.id, other.id));
-            return { renamedFrom: merchant.name, mergedInto: other.name };
-          }
-
-          await tx
-            .update(schema.merchants)
-            .set({ name, autoCheckedAt: new Date() })
-            .where(eq(schema.merchants.id, merchantId));
-          return { renamedFrom: merchant.name, renamedTo: name };
-        });
+          throw error;
+        }
 
         revalidatePath('/dashboard', 'layout');
         return result;
@@ -847,41 +833,46 @@ export function createFinanceTools() {
       description:
         'Create a new spending, income, or excluded category. Only call when the user explicitly asks or confirms.',
       inputSchema: z.object({
-        name: z.string().trim().min(1).max(60).describe('Category name'),
+        name: z.string().trim().min(1).max(50).describe('Category name'),
         kind: z.enum(['expense', 'income', 'excluded']).default('expense'),
       }),
       execute: async ({ name, kind }) => {
-        const { db } = await createApiContext();
-        const created = await db.rls(async (tx) => {
-          const existing = await tx
-            .select({
-              id: schema.categories.id,
-              name: schema.categories.name,
-              color: schema.categories.color,
-            })
-            .from(schema.categories);
-          const duplicate = existing.find((item) => item.name.toLowerCase() === name.toLowerCase());
-          if (duplicate) {
-            return {
-              error: `Category "${duplicate.name}" already exists.`,
-              existingId: duplicate.id,
-            };
-          }
+        let created;
+        try {
+          created = await db.rls(async (tx) => {
+            const existing = await tx
+              .select({
+                id: schema.categories.id,
+                name: schema.categories.name,
+                color: schema.categories.color,
+              })
+              .from(schema.categories);
+            const duplicate = existing.find(
+              (item) => item.name.toLowerCase() === name.toLowerCase(),
+            );
+            if (duplicate) {
+              return {
+                error: `Category "${duplicate.name}" already exists.`,
+                existingId: duplicate.id,
+              };
+            }
 
-          const usedColors = new Set(existing.map((item) => item.color));
-          const color =
-            CATEGORY_COLORS.find((c) => !usedColors.has(c)) ??
-            CATEGORY_COLORS[usedColors.size % CATEGORY_COLORS.length];
-
-          const [row] = await tx.insert(schema.categories).values({ name, kind, color }).returning({
-            id: schema.categories.id,
-            name: schema.categories.name,
-            kind: schema.categories.kind,
+            return createCategoryInTx(tx, {
+              name,
+              kind,
+              existingColors: existing.map((item) => item.color),
+            });
           });
-          return row;
-        });
+        } catch (error) {
+          if (isUniqueConstraintError(error)) {
+            return { error: `Category "${name}" already exists.` };
+          }
+          throw error;
+        }
 
-        revalidatePath('/dashboard', 'layout');
+        if (!('error' in created)) {
+          revalidatePath('/dashboard', 'layout');
+        }
         return created;
       },
     }),
@@ -894,7 +885,6 @@ export function createFinanceTools() {
         tripId: z.uuid().nullable().describe('Trip UUID, or null to remove from trip'),
       }),
       execute: async ({ transactionIds, tripId }) => {
-        const { db } = await createApiContext();
         const result = await db.rls(async (tx) => {
           let tripName: string | null = null;
           if (tripId) {
@@ -908,11 +898,7 @@ export function createFinanceTools() {
             tripName = trip.name;
           }
 
-          const updated = await tx
-            .update(schema.transactions)
-            .set({ tripId })
-            .where(inArray(schema.transactions.id, transactionIds))
-            .returning({ id: schema.transactions.id });
+          const updated = await setTransactionsTripInTx(tx, { transactionIds, tripId });
 
           return {
             updatedCount: updated.length,
@@ -920,7 +906,9 @@ export function createFinanceTools() {
           };
         });
 
-        revalidatePath('/dashboard', 'layout');
+        if (!('error' in result)) {
+          revalidatePath('/dashboard', 'layout');
+        }
         return result;
       },
     }),
@@ -930,7 +918,7 @@ export function createFinanceTools() {
         'Create a new trip and optionally assign transactions to it. Only call when the user explicitly asks or confirms.',
       inputSchema: z
         .object({
-          name: z.string().trim().min(1).max(80).describe('Trip name, e.g. "Milano"'),
+          name: z.string().trim().min(1).max(100).describe('Trip name, e.g. "Milano"'),
           startDate: z.iso.date().describe('Start date in YYYY-MM-DD format'),
           endDate: z.iso.date().describe('End date in YYYY-MM-DD format'),
           categoryId: z
@@ -949,10 +937,6 @@ export function createFinanceTools() {
           path: ['endDate'],
         }),
       execute: async ({ name, startDate, endDate, categoryId, transactionIds }) => {
-        if (endDate < startDate) {
-          return { error: 'End date must be on or after start date.' };
-        }
-        const { db } = await createApiContext();
         const result = await db.rls(async (tx) => {
           if (categoryId) {
             const [cat] = await tx
@@ -964,25 +948,25 @@ export function createFinanceTools() {
             }
           }
 
-          const [trip] = await tx
-            .insert(schema.trips)
-            .values({ name, startDate, endDate, categoryId: categoryId ?? null })
-            .returning({ id: schema.trips.id, name: schema.trips.name });
-
-          let assignedCount = 0;
-          if (transactionIds?.length) {
-            const updated = await tx
-              .update(schema.transactions)
-              .set({ tripId: trip.id })
-              .where(inArray(schema.transactions.id, transactionIds))
-              .returning({ id: schema.transactions.id });
-            assignedCount = updated.length;
-          }
-
-          return { id: trip.id, name: trip.name, startDate, endDate, assignedCount };
+          const trip = await createTripInTx(tx, {
+            name,
+            startDate,
+            endDate,
+            categoryId: categoryId ?? null,
+            transactionIds,
+          });
+          return {
+            id: trip.id,
+            name: trip.name,
+            startDate,
+            endDate,
+            assignedCount: trip.assignedCount,
+          };
         });
 
-        revalidatePath('/dashboard', 'layout');
+        if (!('error' in result)) {
+          revalidatePath('/dashboard', 'layout');
+        }
         return result;
       },
     }),

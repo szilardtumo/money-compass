@@ -167,9 +167,12 @@ export async function deleteSession(sessionId: string) {
   await request('DELETE', `/sessions/${sessionId}`);
 }
 
+// Expected (XPCD) and available (ITAV/CLAV) balances already include pending transactions
+const INCLUDES_PENDING_BALANCE_TYPES = new Set(['XPCD', 'ITAV', 'CLAV']);
+
 /**
- * Returns the booked balance of the account. It matches the sum of the booked transactions, while
- * an available balance can include pending transactions and the credit limit.
+ * Returns the balance of the account and whether it already reflects pending transactions.
+ * Prefers booked balances (`ITBD`/`CLBD`), falling back to expected/available (`XPCD`/`ITAV`/`CLAV`).
  */
 export async function getBalance(accountId: string) {
   const { balances } = await request<{
@@ -183,7 +186,10 @@ export async function getBalance(accountId: string) {
     throw new EnableBankingError(`No balance returned for account ${accountId}`);
   }
 
-  return Number(balance.balance_amount.amount);
+  return {
+    amount: Number(balance.balance_amount.amount),
+    includesPending: INCLUDES_PENDING_BALANCE_TYPES.has(balance.balance_type),
+  };
 }
 
 /**
@@ -193,8 +199,14 @@ export async function getBalance(accountId: string) {
 export async function getTransactions(accountId: string, dateFrom: Date) {
   const transactions: Transaction[] = [];
   let continuationKey: string | undefined;
+  let pages = 0;
 
   do {
+    if (++pages > 100) {
+      throw new EnableBankingError(
+        `Enable Banking pagination exceeded 100 pages for account ${accountId}.`,
+      );
+    }
     const params = new URLSearchParams({
       date_from: format(dateFrom, 'yyyy-MM-dd'),
       ...(continuationKey && { continuation_key: continuationKey }),
@@ -253,6 +265,7 @@ export async function getTransactions(accountId: string, dateFrom: Date) {
       // banks can send a value date before the booking date.
       completedDate: max([new Date(date), new Date(transaction.value_date ?? date)]),
       type: TRANSACTION_TYPES[transaction.bank_transaction_code?.code ?? ''] ?? 'other',
+      isPending: transaction.status === 'PDNG',
       description,
       counterpartyName,
       // Most fields are null, so they're dropped to halve the size

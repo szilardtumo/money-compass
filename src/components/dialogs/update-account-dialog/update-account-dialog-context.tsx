@@ -4,7 +4,7 @@ import { ComponentProps } from 'react';
 
 import { createDialogContext } from '@/lib/create-dialog-context';
 
-import type { UpdateAccountForm } from './update-account-form';
+import type { UpdateAccountForm } from '../account-form';
 
 type DefaultValues = ComponentProps<typeof UpdateAccountForm>['defaultValues'];
 

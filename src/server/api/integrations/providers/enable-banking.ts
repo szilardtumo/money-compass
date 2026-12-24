@@ -1,7 +1,7 @@
 import 'server-only';
 
 import { max, min, startOfDay, subDays } from 'date-fns';
-import { and, eq, gte, inArray, notInArray, sql } from 'drizzle-orm';
+import { and, eq, gte, inArray, lt, notInArray, or, sql, sum } from 'drizzle-orm';
 
 import * as enableBanking from '@/lib/enable-banking';
 import { getMerchantKey } from '@/lib/utils/merchants';
@@ -12,9 +12,12 @@ import type { ProviderEntry } from '../providers';
 import { insertBalanceCorrection, linkTransactions } from '../sync';
 
 export const enableBankingProvider = {
+  isBroker: false,
+  supportsCronSync: true,
   // PSD2 lets banks refuse more than 4 requests a day made without the user, and a sync makes 2
   dailySyncLimit: 2,
   expiryWarningDays: 7,
+  onDelete: enableBanking.deleteSession,
   isRevokedError: (error) =>
     error instanceof enableBanking.EnableBankingError &&
     ['EXPIRED_SESSION', 'CLOSED_SESSION', 'REVOKED_SESSION', 'SESSION_DOES_NOT_EXIST'].includes(
@@ -36,41 +39,58 @@ export const enableBankingProvider = {
     const dateFrom = startOfDay(
       max([account.linkedAt, subDays(account.lastSyncedAt ?? account.linkedAt, 5)]),
     );
-    const [bankBalance, bankTransactions] = await Promise.all([
+    const [bankBalance, rawBankTransactions] = await Promise.all([
       enableBanking.getBalance(account.externalId),
       enableBanking.getTransactions(account.externalId, dateFrom),
     ]);
+    // Deduplicate by externalRef (preferring booked over pending if a bank sends both in one page)
+    // so pending balance math matches what ON CONFLICT DO NOTHING inserts.
+    const dedupedByRef = new Map<string, (typeof rawBankTransactions)[number]>();
+    for (const item of rawBankTransactions) {
+      const existing = dedupedByRef.get(item.externalRef);
+      if (!existing || (existing.isPending && !item.isPending)) {
+        dedupedByRef.set(item.externalRef, item);
+      }
+    }
+    const bankTransactions = [...dedupedByRef.values()];
 
     return async (tx) => {
       const refs = bankTransactions.map((item) => item.externalRef);
       const isPending = sql<boolean>`${schema.transactions.bankData}->>'status' = 'PDNG'`;
+      const stalePendingCutoff = subDays(new Date(), 14);
 
-      // The bank reverted these, or booked them under another reference
+      // Delete pending rows that the bank no longer returns (reverted, booked under another ref,
+      // or stale >14d auths). Never delete an active hold still present in `refs`.
       await tx
         .delete(schema.transactions)
         .where(
           and(
             eq(schema.transactions.subaccountId, subaccountId),
             isPending,
-            gte(schema.transactions.startedDate, dateFrom),
-            notInArray(schema.transactions.externalRef, refs),
+            refs.length ? notInArray(schema.transactions.externalRef, refs) : undefined,
+            or(
+              gte(schema.transactions.startedDate, dateFrom),
+              lt(schema.transactions.startedDate, stalePendingCutoff),
+            ),
           ),
         );
 
-      const known = await tx
-        .select({
-          id: schema.transactions.id,
-          externalRef: schema.transactions.externalRef,
-          amount: schema.transactions.amount,
-          isPending,
-        })
-        .from(schema.transactions)
-        .where(
-          and(
-            eq(schema.transactions.subaccountId, subaccountId),
-            inArray(schema.transactions.externalRef, refs),
-          ),
-        );
+      const known = refs.length
+        ? await tx
+            .select({
+              id: schema.transactions.id,
+              externalRef: schema.transactions.externalRef,
+              amount: schema.transactions.amount,
+              isPending,
+            })
+            .from(schema.transactions)
+            .where(
+              and(
+                eq(schema.transactions.subaccountId, subaccountId),
+                inArray(schema.transactions.externalRef, refs),
+              ),
+            )
+        : [];
       const knownByRef = new Map(known.map((row) => [row.externalRef, row]));
       const imported = bankTransactions.filter((item) => !knownByRef.has(item.externalRef));
       // Known pending transactions take the bank's latest data, like the final amount once booked
@@ -78,10 +98,36 @@ export const enableBankingProvider = {
         const row = knownByRef.get(item.externalRef);
         return row?.isPending ? [{ ...item, id: row.id, change: item.amount - row.amount }] : [];
       });
+
+      // Booked balances exclude PDNG rows while the balances view sums all rows. Add the post-sync
+      // PDNG total to a booked balance so pending transactions don't trigger ±X balance corrections.
+      let targetBalance = bankBalance.amount;
+      if (!bankBalance.includesPending) {
+        const [untouchedPending] = await tx
+          .select({
+            total: sql<number>`coalesce(${sum(schema.transactions.amount)}, 0)`.mapWith(Number),
+          })
+          .from(schema.transactions)
+          .where(
+            and(
+              eq(schema.transactions.subaccountId, subaccountId),
+              isPending,
+              refs.length ? notInArray(schema.transactions.externalRef, refs) : undefined,
+            ),
+          );
+        const importedPending = imported
+          .filter((item) => item.isPending)
+          .reduce((total, item) => total + item.amount, 0);
+        const updatedPending = updated
+          .filter((item) => item.isPending)
+          .reduce((total, item) => total + item.amount, 0);
+        targetBalance += (untouchedPending?.total ?? 0) + importedPending + updatedPending;
+      }
+
       const correctionAmount = await insertBalanceCorrection(tx, {
         subaccountId,
         userId: account.userId,
-        target: bankBalance,
+        target: targetBalance,
         pending:
           imported.reduce((sum, item) => sum + item.amount, 0) +
           updated.reduce((sum, item) => sum + item.change, 0),

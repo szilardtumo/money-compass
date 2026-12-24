@@ -6,8 +6,8 @@ import { returnValidationErrors } from 'next-safe-action';
 import { z } from 'zod';
 
 import { authenticatedActionClient } from '@/lib/api';
+import { UserError } from '@/lib/api/errors';
 import { createAccountSchema, updateAccountSchema } from '@/lib/validation/accounts';
-import { apiQueries } from '@/server/api/queries';
 import { DbTx, schema } from '@/server/db';
 
 interface CreateSubaccountParams {
@@ -42,15 +42,30 @@ async function _createSubaccounts(params: CreateSubaccountParams[], tx: DbTx): P
 }
 
 /**
- * Deletes subaccounts with the specified ids
+ * Deletes subaccounts with the specified ids belonging to the given account
  *
  * @internal
+ * @param accountId The owning account id
  * @param subaccountIds A list of subaccount ids
  * @param tx The database transaction to use.
- * @returns
  */
-async function _deleteSubaccounts(subaccountIds: string[], tx: DbTx): Promise<void> {
-  await tx.delete(schema.subaccounts).where(inArray(schema.subaccounts.id, subaccountIds));
+async function _deleteSubaccounts(
+  accountId: string,
+  subaccountIds: string[],
+  tx: DbTx,
+): Promise<void> {
+  if (!subaccountIds.length) {
+    return;
+  }
+
+  await tx
+    .delete(schema.subaccounts)
+    .where(
+      and(
+        eq(schema.subaccounts.accountId, accountId),
+        inArray(schema.subaccounts.id, subaccountIds),
+      ),
+    );
 }
 
 interface UpdateSubaccountParams {
@@ -59,27 +74,34 @@ interface UpdateSubaccountParams {
   currency?: string;
 }
 
-async function _updateSubaccounts(params: UpdateSubaccountParams[], tx: DbTx): Promise<void> {
+async function _updateSubaccounts(
+  accountId: string,
+  params: UpdateSubaccountParams[],
+  tx: DbTx,
+): Promise<void> {
+  if (!params.length) {
+    return;
+  }
+
   const dbSubaccounts = await tx
     .select()
     .from(schema.subaccounts)
     .where(
-      inArray(
-        schema.subaccounts.id,
-        params.map((subaccount) => subaccount.id),
+      and(
+        eq(schema.subaccounts.accountId, accountId),
+        inArray(
+          schema.subaccounts.id,
+          params.map((subaccount) => subaccount.id),
+        ),
       ),
     );
 
-  const currencyChangeSubaccounts =
-    params
-      .map((subaccount) => ({
-        subaccount,
-        prevSubaccount: dbSubaccounts.find((item) => item.id === subaccount.id),
-      }))
-      .filter(
-        ({ subaccount, prevSubaccount }) =>
-          prevSubaccount && subaccount.currency && subaccount.currency !== prevSubaccount.currency,
-      ) ?? [];
+  const currencyChangeSubaccounts = params.flatMap((subaccount) => {
+    const prevSubaccount = dbSubaccounts.find((item) => item.id === subaccount.id);
+    return prevSubaccount && subaccount.currency && subaccount.currency !== prevSubaccount.currency
+      ? [{ id: subaccount.id, from: prevSubaccount.currency, to: subaccount.currency }]
+      : [];
+  });
 
   await Promise.all([
     // Update existing subaccounts
@@ -87,27 +109,33 @@ async function _updateSubaccounts(params: UpdateSubaccountParams[], tx: DbTx): P
       tx
         .update(schema.subaccounts)
         .set({ name: subaccount.name, currency: subaccount.currency })
-        .where(eq(schema.subaccounts.id, subaccount.id)),
-    ),
-    // Update transactions where the subaccount's currency changed
-    ...currencyChangeSubaccounts.map(async ({ subaccount, prevSubaccount }) => {
-      const [{ rate }] = await tx
-        .select({ rate: schema.exchangeRates.rate })
-        .from(schema.exchangeRates)
         .where(
           and(
-            eq(schema.exchangeRates.to, subaccount.currency!),
-            eq(schema.exchangeRates.from, prevSubaccount!.currency),
+            eq(schema.subaccounts.id, subaccount.id),
+            eq(schema.subaccounts.accountId, accountId),
           ),
-        )
+        ),
+    ),
+    // Update transactions where the subaccount's currency changed
+    ...currencyChangeSubaccounts.map(async ({ id, from, to }) => {
+      const [rateRow] = await tx
+        .select({ rate: schema.exchangeRates.rate })
+        .from(schema.exchangeRates)
+        .where(and(eq(schema.exchangeRates.to, to), eq(schema.exchangeRates.from, from)))
         .execute();
+
+      if (!rateRow) {
+        throw new UserError(
+          `Missing exchange rate from ${from.toUpperCase()} to ${to.toUpperCase()}.`,
+        );
+      }
 
       await tx
         .update(schema.transactions)
         .set({
-          amount: sql`${schema.transactions.amount} * ${rate}`,
+          amount: sql`${schema.transactions.amount} * ${rateRow.rate}`,
         })
-        .where(eq(schema.transactions.subaccountId, subaccount.id));
+        .where(eq(schema.transactions.subaccountId, id));
     }),
   ]);
 }
@@ -142,14 +170,6 @@ export const createAccount = authenticatedActionClient
 export const updateAccount = authenticatedActionClient
   .inputSchema(updateAccountSchema)
   .action(async ({ parsedInput, ctx }) => {
-    const account = await apiQueries.accounts.getAccount(parsedInput.id);
-
-    if (!account) {
-      returnValidationErrors(updateAccountSchema, {
-        _errors: ['Account not found'],
-      });
-    }
-
     const subaccountsToDelete =
       parsedInput.subaccounts?.filter(
         (
@@ -171,18 +191,25 @@ export const updateAccount = authenticatedActionClient
       ) ?? [];
 
     await ctx.db.rls(async (tx) => {
-      // Update account
-      await tx
+      const [updated] = await tx
         .update(schema.accounts)
         .set({
           name: parsedInput.name,
           category: parsedInput.category,
         })
-        .where(eq(schema.accounts.id, parsedInput.id));
+        .where(eq(schema.accounts.id, parsedInput.id))
+        .returning({ id: schema.accounts.id });
+
+      if (!updated) {
+        returnValidationErrors(updateAccountSchema, {
+          _errors: ['Account not found'],
+        });
+      }
 
       if (parsedInput.subaccounts && parsedInput.subaccounts.length) {
         await Promise.all([
           _deleteSubaccounts(
+            parsedInput.id,
             subaccountsToDelete.map((subaccount) => subaccount.id),
             tx,
           ),
@@ -195,6 +222,7 @@ export const updateAccount = authenticatedActionClient
             tx,
           ),
           _updateSubaccounts(
+            parsedInput.id,
             existingSubaccounts.map((subaccount) => ({
               id: subaccount.id,
               name: subaccount.name,

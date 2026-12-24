@@ -111,13 +111,14 @@ export function summarizePortfolio({
   const inMain = (subaccount: BrokerSubaccount, amount: number) =>
     toMainCurrency({ amount, currency: subaccount.currency }, mapper);
 
+  const holdingsValue = sumBy(holdings, (holding) => holding.value);
+  const cash = sumBy(subaccounts, (subaccount) => inMain(subaccount, subaccount.cash));
+
   return {
     mainCurrency,
-    totalValue: sumBy(subaccounts, (subaccount) =>
-      inMain(subaccount, subaccount.cash + subaccount.marketValue),
-    ),
-    holdingsValue: sumBy(holdings, (holding) => holding.value),
-    cash: sumBy(subaccounts, (subaccount) => inMain(subaccount, subaccount.cash)),
+    totalValue: holdingsValue + cash,
+    holdingsValue,
+    cash,
     netInvested,
     dayChange: sumBy(holdings, (holding) => holding.dayChange),
     allocation: [
@@ -248,8 +249,12 @@ export function sumMarketGains({
       previous = value;
     }
     for (const entry of entries) {
-      if (entry.type === 'buy' || entry.type === 'sell') {
-        const amount = convert({ amount: entry.amount, currency }, entry.startedDate);
+      if (entry.type === 'buy' || entry.type === 'sell' || entry.type === 'security_transfer') {
+        const rawAmount =
+          entry.type === 'security_transfer'
+            ? -entry.trade.quantity * entry.trade.price
+            : entry.amount;
+        const amount = convert({ amount: rawAmount, currency }, entry.startedDate);
         add(formatUtcDay(entry.startedDate), 'gain', amount);
         add(formatUtcDay(entry.startedDate), 'bought', -amount);
       }
@@ -257,6 +262,91 @@ export function sumMarketGains({
   }
 
   return gains;
+}
+
+/**
+ * Collects deduplicated split ratios per security across subaccounts, handling both single-row
+ * forward/reverse splits and 2-row IBKR corporate-action reverse splits sharing an `actionId`.
+ */
+export function collectSplitFactors(
+  subaccounts: Pick<BrokerSubaccount, 'entries'>[],
+): Map<string, { date: string; ratio: number }[]> {
+  // Deduplicate per securityId + split date so multiple subaccounts holding the same security
+  // (even with distinct per-account actionIds) don't multiply the split factor twice.
+  const bySecurity = new Map<string, Map<string, { date: string; ratio: number }>>();
+  const record = (securityId: string, date: string, ratio: number) => {
+    if (!Number.isFinite(ratio) || ratio <= 0 || ratio === 1) {
+      return;
+    }
+    const map = bySecurity.get(securityId) ?? new Map();
+    if (!map.has(date)) {
+      map.set(date, { date, ratio });
+    }
+    bySecurity.set(securityId, map);
+  };
+
+  for (const subaccount of subaccounts) {
+    const sorted = subaccount.entries
+      .filter((entry) => 'trade' in entry)
+      .toSorted(
+        (a, b) => a.startedDate.getTime() - b.startedDate.getTime() || a.sequence - b.sequence,
+      );
+    const splitActions = groupBy(
+      sorted.filter((entry) => entry.type === 'split' && entry.actionId),
+      (entry) => entry.actionId!,
+    );
+    const handledActions = new Set<string>();
+    const runningQty = new Map<string, number>();
+
+    for (const entry of sorted) {
+      const { securityId, quantity } = entry.trade;
+      const before = runningQty.get(securityId) ?? 0;
+
+      if (entry.type === 'split' && entry.actionId && splitActions[entry.actionId].length > 1) {
+        if (!handledActions.has(entry.actionId)) {
+          handledActions.add(entry.actionId);
+          const legs = splitActions[entry.actionId];
+          const outgoing = sumBy(
+            legs.filter((leg) => leg.trade.quantity < 0),
+            (leg) => -leg.trade.quantity,
+          );
+          const incoming = sumBy(
+            legs.filter((leg) => leg.trade.quantity > 0),
+            (leg) => leg.trade.quantity,
+          );
+          if (outgoing > 0 && incoming > 0) {
+            const date = formatUtcDay(legs[0].startedDate);
+            for (const leg of legs) {
+              record(leg.trade.securityId, date, incoming / outgoing);
+            }
+          }
+        }
+      } else if (entry.type === 'split' && before > 0 && before + quantity > 0) {
+        const date = formatUtcDay(entry.startedDate);
+        record(securityId, date, (before + quantity) / before);
+      }
+
+      runningQty.set(securityId, before + quantity);
+    }
+  }
+
+  return new Map([...bySecurity.entries()].map(([id, map]) => [id, [...map.values()]]));
+}
+
+/** Adjusts an unadjusted historical close to today's post-split share basis. */
+export function adjustCloseForSplits(
+  splits: { date: string; ratio: number }[] | undefined,
+  date: string,
+  close: number,
+) {
+  if (!splits?.length) {
+    return close;
+  }
+  const factor = splits.reduce(
+    (product, split) => (date < split.date ? product * split.ratio : product),
+    1,
+  );
+  return close / factor;
 }
 
 /** A security's position in the broker accounts, open or sold, with its trades and prices */

@@ -6,6 +6,7 @@ import { ReactNode, useRef, useState } from 'react';
 import { CATEGORY_TOASTS, CategoryPicker } from '@/components/categories/category-picker';
 import { useAddToTripDialog } from '@/components/dialogs/add-to-trip-dialog';
 import { useUpdateTransactionDialog } from '@/components/dialogs/update-transaction-dialog';
+import { ConfirmDialog } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -35,7 +36,8 @@ interface TransactionActionsProps {
  */
 export function TransactionActions({ transaction, categories, children }: TransactionActionsProps) {
   const [isPicking, setIsPicking] = useState(false);
-  const pickOnClose = useRef(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const pendingAction = useRef<'pick' | 'delete' | null>(null);
   const { openDialog: openUpdateTransactionDialog } = useUpdateTransactionDialog();
   const { openDialog: openAddToTripDialog } = useAddToTripDialog();
   const { execute: setTransactionTrip } = useActionWithToast(apiActions.trips.setTransactionTrip, {
@@ -136,12 +138,19 @@ export function TransactionActions({ transaction, categories, children }: Transa
         </DropdownMenuTrigger>
         <DropdownMenuContent
           align="end"
-          // The picker opens once the menu is gone, so the closing menu can't dismiss it
+          // Defer opening the picker or confirm dialog until the menu finishes closing so focus
+          // doesn't contend with the closing menu or dismiss the popover.
           onCloseAutoFocus={(event) => {
-            if (pickOnClose.current) {
-              pickOnClose.current = false;
-              event.preventDefault();
+            const action = pendingAction.current;
+            if (!action) {
+              return;
+            }
+            pendingAction.current = null;
+            event.preventDefault();
+            if (action === 'pick') {
               setIsPicking(true);
+            } else {
+              setConfirmDeleteOpen(true);
             }
           }}
         >
@@ -157,7 +166,7 @@ export function TransactionActions({ transaction, categories, children }: Transa
           >
             Edit
           </DropdownMenuItem>
-          <DropdownMenuItem onClick={() => (pickOnClose.current = true)}>
+          <DropdownMenuItem onClick={() => (pendingAction.current = 'pick')}>
             Change category
           </DropdownMenuItem>
           <DropdownMenuItem
@@ -179,7 +188,7 @@ export function TransactionActions({ transaction, categories, children }: Transa
               Remove from {trip.name}
             </DropdownMenuItem>
           )}
-          <DropdownMenuItem onClick={() => deleteTransaction(transaction.id)}>
+          <DropdownMenuItem onClick={() => (pendingAction.current = 'delete')}>
             Delete
             <DropdownMenuShortcut>
               <Trash2Icon className="size-4" />
@@ -188,6 +197,14 @@ export function TransactionActions({ transaction, categories, children }: Transa
           {children}
         </DropdownMenuContent>
       </DropdownMenu>
+
+      <ConfirmDialog
+        open={confirmDeleteOpen}
+        onOpenChange={setConfirmDeleteOpen}
+        title="Delete transaction?"
+        description="This permanently removes this transaction and recalculates your account balance. This action cannot be undone."
+        onConfirm={() => deleteTransaction(transaction.id)}
+      />
     </CategoryPicker>
   );
 }

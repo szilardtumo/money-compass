@@ -38,7 +38,7 @@ const serverEnvSchema = z.object({
   ANTHROPIC_API_KEY: z.string().optional(),
 
   // Cron Jobs
-  CRON_SECRET: z.string(),
+  CRON_SECRET: z.string().min(1),
 
   // Skip env validation
   SKIP_ENV_VALIDATION: z.preprocess((val) => val === 'true', z.boolean()).optional(),

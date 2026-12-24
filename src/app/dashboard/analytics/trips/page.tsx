@@ -1,8 +1,7 @@
 import { Suspense } from 'react';
 
 import { TripSuggestions } from '@/components/trips/trip-suggestions';
-import { PageHeaderSlotContent } from '@/components/ui/page-header-slot';
-import { PageHeaderTitle } from '@/components/ui/page-layout';
+import { PageContent, PageHeader, PageHeaderTitle } from '@/components/ui/page-layout';
 import { Skeleton } from '@/components/ui/skeleton';
 
 import { TripsList } from './_components/trips-list';
@@ -10,16 +9,18 @@ import { TripsList } from './_components/trips-list';
 export default function TripsPage() {
   return (
     <>
-      <PageHeaderSlotContent>
+      <PageHeader>
         <PageHeaderTitle>Trips</PageHeaderTitle>
-      </PageHeaderSlotContent>
+      </PageHeader>
 
-      <Suspense fallback={null}>
-        <TripSuggestions />
-      </Suspense>
-      <Suspense fallback={<Skeleton className="h-[650px] w-full" />}>
-        <TripsList />
-      </Suspense>
+      <PageContent>
+        <Suspense fallback={null}>
+          <TripSuggestions />
+        </Suspense>
+        <Suspense fallback={<Skeleton className="h-[650px] w-full" />}>
+          <TripsList />
+        </Suspense>
+      </PageContent>
     </>
   );
 }

@@ -1,5 +1,5 @@
 import { and, eq, sql } from 'drizzle-orm';
-import { date, pgPolicy, pgTable, primaryKey, uuid } from 'drizzle-orm/pg-core';
+import { date, index, pgPolicy, pgTable, primaryKey, uuid } from 'drizzle-orm/pg-core';
 import { authenticatedRole } from 'drizzle-orm/supabase';
 
 import { accounts } from './accounts.schema';
@@ -19,6 +19,7 @@ export const portfolioValuations = pgTable(
   },
   (table) => [
     primaryKey({ columns: [table.subaccountId, table.date] }),
+    index().on(table.userId, table.subaccountId, table.date.desc()),
     pgPolicy('portfolio_valuations_allow_all_for_owner_policy', {
       as: 'permissive',
       for: 'all',

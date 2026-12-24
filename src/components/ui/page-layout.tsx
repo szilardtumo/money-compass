@@ -4,21 +4,27 @@ import * as React from 'react';
 import { Separator } from '@/components/ui/separator';
 
 function PageLayout({ className, ...props }: React.ComponentProps<'main'>) {
-  return <main className={cn('flex flex-col', className)} {...props} />;
+  return <main className={cn('relative flex flex-col', className)} {...props} />;
 }
 
 function PageHeader({ className, ...props }: React.ComponentProps<'div'>) {
   return (
     <>
-      <div className={cn('px-4 h-14 ml-12 sm:ml-0', className)} {...props} />
+      <div
+        className={cn(
+          'ml-12 flex h-14 min-w-0 items-center justify-between gap-2 px-4 pr-16 sm:ml-0',
+          className,
+        )}
+        {...props}
+      />
       <Separator />
     </>
   );
 }
 
-function PageHeaderTitle({ className, ...props }: React.ComponentProps<'h2'>) {
+function PageHeaderTitle({ className, ...props }: React.ComponentProps<'h1'>) {
   // eslint-disable-next-line jsx-a11y/heading-has-content
-  return <h2 className={cn('text-xl font-bold mr-auto', className)} {...props} />;
+  return <h1 className={cn('mr-auto truncate text-xl font-bold', className)} {...props} />;
 }
 
 function PageContent({ className, ...props }: React.ComponentProps<'div'>) {

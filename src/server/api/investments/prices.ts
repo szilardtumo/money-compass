@@ -40,6 +40,7 @@ export async function updateSecurityPrices({ subaccountId }: { subaccountId?: st
       symbol: schema.securities.symbol,
       exchange: schema.securities.exchange,
       quoteSymbol: schema.securities.quoteSymbol,
+      priceStatus: schema.securities.priceStatus,
       firstTradeDate: sql`min(${positions.firstTradeDate})`.mapWith(t.startedDate),
       isHeld: sql<boolean>`bool_or(${positions.quantity} <> 0)`,
       firstPriceDate: sql`min(${prices.date})`.mapWith(prices.date),
@@ -53,6 +54,15 @@ export async function updateSecurityPrices({ subaccountId }: { subaccountId?: st
   let failed = 0;
   const weekAgo = subDays(new Date(), 7);
   for (const security of securities) {
+    const quoteSymbol = security.quoteSymbol ?? toQuoteSymbol(security.symbol, security.exchange);
+    // Skip securities already marked unpriced unless a new quote symbol became available
+    // (e.g. a newly mapped exchange in YAHOO_SUFFIXES).
+    if (
+      security.priceStatus === 'unpriced' &&
+      (!quoteSymbol || quoteSymbol === security.quoteSymbol)
+    ) {
+      continue;
+    }
     // The week leaves room for weekends and holidays between the first trade and the first close
     const fromFirstTrade =
       !security.lastPriceDate ||
@@ -60,7 +70,6 @@ export async function updateSecurityPrices({ subaccountId }: { subaccountId?: st
     if (!fromFirstTrade && !security.isHeld) {
       continue;
     }
-    const quoteSymbol = security.quoteSymbol ?? toQuoteSymbol(security.symbol, security.exchange);
     const from = fromFirstTrade
       ? security.firstTradeDate
       : min([new Date(security.lastPriceDate!), weekAgo]);

@@ -1,6 +1,6 @@
 'use server';
 
-import { eq, inArray } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { revalidatePath } from 'next/cache';
 import { returnValidationErrors } from 'next-safe-action';
 import { z } from 'zod';
@@ -9,6 +9,8 @@ import { authenticatedActionClient } from '@/lib/api';
 import { saveTripSchema, setTransactionTripSchema } from '@/lib/validation/trips';
 import { apiQueries } from '@/server/api/queries';
 import { schema } from '@/server/db';
+
+import { createTripInTx, setTransactionsTripInTx } from '../mutations';
 
 /**
  * Creates a trip with the transactions, or updates the one with the given ID.
@@ -36,16 +38,7 @@ export const saveTrip = authenticatedActionClient
         return id;
       }
 
-      const [trip] = await tx
-        .insert(schema.trips)
-        .values(values)
-        .returning({ id: schema.trips.id });
-      if (transactionIds?.length) {
-        await tx
-          .update(schema.transactions)
-          .set({ tripId: trip.id })
-          .where(inArray(schema.transactions.id, transactionIds));
-      }
+      const trip = await createTripInTx(tx, { ...values, transactionIds });
       return trip.id;
     });
 
@@ -69,13 +62,8 @@ export const deleteTrip = authenticatedActionClient
  */
 export const setTransactionTrip = authenticatedActionClient
   .inputSchema(setTransactionTripSchema)
-  .action(async ({ parsedInput: { transactionIds, tripId }, ctx }) => {
-    await ctx.db.rls((tx) =>
-      tx
-        .update(schema.transactions)
-        .set({ tripId })
-        .where(inArray(schema.transactions.id, transactionIds)),
-    );
+  .action(async ({ parsedInput, ctx }) => {
+    await ctx.db.rls((tx) => setTransactionsTripInTx(tx, parsedInput));
 
     revalidatePath('/dashboard', 'layout');
   });

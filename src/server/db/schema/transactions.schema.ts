@@ -56,11 +56,18 @@ export const transactions = pgTable(
   },
   (table) => [
     index().on(table.userId, table.subaccountId, table.startedDate.desc(), table.sequence.desc()),
+    index().on(table.userId, table.startedDate.desc(), table.sequence.desc()),
     index().on(table.linkedTransactionId),
     index().on(table.userId, table.merchantKey),
+    index('transactions_user_id_unassigned_merchant_key_index')
+      .on(table.userId, table.merchantKey)
+      .where(sql`${table.merchantId} is null and ${table.merchantKey} is not null`),
     index().on(table.merchantId),
     index().on(table.categoryId),
     index().on(table.tripId),
+    index('transactions_user_id_trip_id_index')
+      .on(table.userId, table.tripId)
+      .where(sql`${table.tripId} is not null`),
     // The sync skips known transactions with "on conflict do nothing". NULL references never conflict.
     uniqueIndex().on(table.subaccountId, table.externalRef),
     pgPolicy('transactions_allow_all_for_owner_policy', {

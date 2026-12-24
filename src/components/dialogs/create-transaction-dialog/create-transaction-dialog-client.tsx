@@ -3,8 +3,8 @@
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Account } from '@/lib/types/accounts.types';
 
+import { CreateTransactionForm } from '../transaction-form';
 import { useCreateTransactionDialog } from './create-transaction-dialog-context';
-import { CreateTransactionForm } from './create-transaction-form';
 
 interface CreateTransactionDialogClientProps {
   accounts: Account[];
