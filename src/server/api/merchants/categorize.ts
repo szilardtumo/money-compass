@@ -5,7 +5,7 @@ import { and, asc, desc, eq, exists, inArray, isNotNull, isNull, sql } from 'dri
 import { alias } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 
-import { getAnthropic } from '@/lib/ai';
+import { AI_MODELS, getAnthropic } from '@/lib/ai';
 import { env } from '@/lib/env';
 import { getMerchantName, normalizeMerchantName } from '@/lib/utils/merchants';
 import { DbClient, DbTx, schema } from '@/server/db';
@@ -192,16 +192,19 @@ export async function enrichMerchants(transaction: DbClient['rls'], userId: stri
         tx
           .select({ name: m.name })
           .from(m)
-          .where(and(eq(m.userId, userId), isNotNull(m.autoCheckedAt), hasCardTransaction)),
+          .where(and(eq(m.userId, userId), isNotNull(m.autoCheckedAt), hasCardTransaction))
+          .orderBy(m.name),
         tx
           .select({ id: schema.categories.id, name: schema.categories.name })
           .from(schema.categories)
-          .where(eq(schema.categories.userId, userId)),
+          .where(eq(schema.categories.userId, userId))
+          .orderBy(schema.categories.name),
         tx
           .selectDistinct({ currency: schema.subaccounts.currency })
           .from(schema.subaccounts)
           .innerJoin(schema.accounts, eq(schema.accounts.id, schema.subaccounts.accountId))
-          .where(eq(schema.accounts.userId, userId)),
+          .where(eq(schema.accounts.userId, userId))
+          .orderBy(schema.subaccounts.currency),
       ]);
     });
     if (!pending.length || !categories.length) {
@@ -233,7 +236,7 @@ export async function enrichMerchants(transaction: DbClient['rls'], userId: stri
 
       try {
         const response = await generateText({
-          model: anthropic('claude-haiku-5-5'),
+          model: anthropic(AI_MODELS.fast),
           maxOutputTokens: 16000,
           system: SYSTEM_PROMPT,
           messages: [
@@ -257,7 +260,10 @@ export async function enrichMerchants(transaction: DbClient['rls'], userId: stri
           ],
           output: Output.object({ schema: outputSchema }),
           providerOptions: {
-            anthropic: { effort: 'low' },
+            anthropic: {
+              thinking: { type: 'adaptive' },
+              effort: 'low',
+            },
           },
         });
 

@@ -4,7 +4,7 @@ import { generateText, Output } from 'ai';
 import { cacheLife } from 'next/cache';
 import { z } from 'zod';
 
-import { getAnthropic } from '@/lib/ai';
+import { AI_MODELS, getAnthropic } from '@/lib/ai';
 
 const SYSTEM_PROMPT = `You get the merchant names and currencies of the card payments of one trip, as a bank statement wrote them. Say where the trip was.
 
@@ -26,13 +26,16 @@ export async function askTripPlace(payments: { name: string; currency: string }[
 
   const anthropic = getAnthropic();
   const response = await generateText({
-    model: anthropic('claude-haiku-5-5'),
-    maxOutputTokens: 1000,
+    model: anthropic(AI_MODELS.fast),
+    maxOutputTokens: 2048,
     system: SYSTEM_PROMPT,
     prompt: JSON.stringify(payments),
     output: Output.object({ schema: z.object({ place: z.string().nullable() }) }),
     providerOptions: {
-      anthropic: { effort: 'low' },
+      anthropic: {
+        thinking: { type: 'adaptive' },
+        effort: 'low',
+      },
     },
   });
   return response.output.place?.trim() || null;

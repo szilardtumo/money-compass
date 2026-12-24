@@ -543,11 +543,12 @@ export function createFinanceTools(ctx: ApiContext) {
           merchantId: tx.merchant?.id ?? null,
           merchant: tx.merchant?.name ?? tx.counterpartyName ?? tx.description,
           category: tx.category?.name ?? 'Uncategorized',
-          trip: tx.trip?.name ?? null,
+          ...(tx.trip && { trip: tx.trip.name }),
           amountMainCurrency: round2(tx.amount.mainCurrencyValue),
-          mainCurrency: tx.mainCurrency,
-          originalAmount: round2(tx.amount.originalValue),
-          originalCurrency: tx.originalCurrency,
+          ...(tx.originalCurrency !== tx.mainCurrency && {
+            originalAmount: round2(tx.amount.originalValue),
+            originalCurrency: tx.originalCurrency,
+          }),
           type: tx.type,
         });
 
@@ -624,7 +625,9 @@ export function createFinanceTools(ctx: ApiContext) {
             subaccounts: account.subaccounts.map((sub) => ({
               name: sub.name,
               currency: sub.originalCurrency,
-              originalBalance: round2(sub.balance.originalValue),
+              ...(sub.originalCurrency !== mainCurrency && {
+                originalBalance: round2(sub.balance.originalValue),
+              }),
               balanceMainCurrency: round2(sub.balance.mainCurrencyValue),
             })),
           })),

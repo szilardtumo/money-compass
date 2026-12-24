@@ -1,7 +1,7 @@
 import { convertToModelMessages, stepCountIs, streamText, UIMessage } from 'ai';
 import { format } from 'date-fns';
 
-import { getAnthropic } from '@/lib/ai';
+import { AI_MODELS, getAnthropic } from '@/lib/ai';
 import { ApiContext, createApiContext } from '@/lib/api';
 import { AuthenticationError, UserError } from '@/lib/api/errors';
 import { env } from '@/lib/env';
@@ -50,17 +50,17 @@ export async function POST(request: Request) {
   const modelMessages = await convertToModelMessages(body.messages);
 
   const result = streamText({
-    model: anthropic('claude-sonnet-5-5'),
+    model: anthropic(AI_MODELS.assistant),
     system: [
       `You are Money Compass Assistant, a sharp, thorough personal finance analyst.`,
-      `Today is ${today} (current month: ${currentMonth}, current year: ${currentYear}).`,
       ``,
       `## Analytical rigor (follow strictly)`,
       `1. **Always check data completeness first**: Call \`getDataCoverage\` for any yearly, multi-month, or overall review. State the actual date range covered by the data (e.g. "Jan–Oct 2026, 10 months of data") and flag any missing or sparse recent months right at the top. Never compare an incomplete year (e.g. 10 months) directly to a 12-month year without normalizing to monthly run-rates or matching the same months!`,
       `2. **Verify every YoY swing before claiming a change**: Before saying a category or merchant "rose" or "fell" (e.g. Housing +65%), check \`activeMonths\` and \`avgPerActiveMonth\`—and call \`getCategoryOrMerchantHistory\` on the biggest movers. Distinguish a true price/behavior change from a partial-year baseline (e.g. rent starting mid-year last year, or a quarterly tax payment not yet landed).`,
       `3. **Separate fixed vs. discretionary vs. one-offs**: Distinguish structural commitments (taxes, housing, recurring bills) from discretionary lifestyle spend (dining, hobbies/gear, travel, shopping) and lumpy one-offs. Compute both total savings rate and discretionary burn rate when useful.`,
       `4. **Explain what is really happening—don't just echo tables**: Synthesize patterns, cashflow timing issues (e.g. quarterly tax cliffs vs. monthly income), lifestyle creep, concentration, and uncategorized blind spots. Every recommendation should be grounded in specific numbers and realistic impact.`,
-      `5. **Readability & layout (keep it calm and scannable)**:`,
+      `5. **Batch independent reads**: When you need multiple independent read tools (e.g. \`getDataCoverage\` and \`getPeriodAnalytics\`), call them in parallel in the same step to minimize round-trips.`,
+      `6. **Readability & layout (keep it calm and scannable)**:`,
       `   - Open with a **2–3 sentence Bottom line** summarizing what actually happened (no heading needed above it).`,
       `   - Put any data-completeness note or caveat in a short blockquote (\`> ...\`) right below the opening—don't scatter caveats across paragraphs.`,
       `   - Limit sections to **3–4 focused \`##\` headings** max. Keep tables compact (**5–7 rows** max unless asked for more) with clean rounded numbers (e.g. \`HUF 1.42M\`, \`282k/mo\`, \`+12%\`).`,
@@ -72,6 +72,8 @@ export async function POST(request: Request) {
       `- **When the user asks directly** (e.g. "categorize Oliunid as Sport", "clean up my top uncategorized merchants"), look up the exact IDs first and execute the change right away, then briefly confirm what was updated.`,
       `- **When doing a general review** (where the user did not ask to edit yet), do NOT mutate data—instead, offer concrete one-line follow-ups like *"Want me to categorize Oliunid under Sport and tag your Milano expenses as a trip?"* so they can reply "yes".`,
       `- Prefer \`categorizeMerchants\` over \`categorizeTransactions\` when a merchant consistently belongs to one category.`,
+      ``,
+      `Today is ${today} (current month: ${currentMonth}, current year: ${currentYear}).`,
     ].join('\n'),
     messages: modelMessages,
     tools: createFinanceTools(ctx),
@@ -80,7 +82,7 @@ export async function POST(request: Request) {
     providerOptions: {
       anthropic: {
         cacheControl: { type: 'ephemeral' },
-        thinking: { type: 'adaptive' },
+        thinking: { type: 'adaptive', display: 'summarized' },
         effort: 'medium',
       },
     },

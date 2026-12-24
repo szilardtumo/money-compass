@@ -218,6 +218,17 @@ function getToolName(part: ToolPart) {
 function ReasoningRow({ text, running }: { text: string; running: boolean }) {
   const [open, setOpen] = useState<boolean>();
 
+  if (!text.trim() && !running) {
+    return (
+      <TraceLine>
+        <TraceIcon>
+          <CircleCheckIcon />
+        </TraceIcon>
+        <TraceTitle>Thought</TraceTitle>
+      </TraceLine>
+    );
+  }
+
   return (
     <TraceCollapsible open={open ?? running} onOpenChange={setOpen}>
       <TraceCollapsibleTrigger>

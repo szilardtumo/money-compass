@@ -21,8 +21,8 @@
     "db:reset": "supabase db reset"
   },
   "dependencies": {
-    "@ai-sdk/anthropic": "^4.0.125",
-    "@ai-sdk/react": "^4.0.211",
+    "@ai-sdk/anthropic": "^4.0.127",
+    "@ai-sdk/react": "^4.0.214",
     "@hookform/resolvers": "^6.0.0",
     "@next-safe-action/adapter-react-hook-form": "^2.1.0",
     "@number-flow/react": "^0.6.2",
@@ -33,7 +33,7 @@
     "@tanstack/react-table": "^9.3.1",
     "@vercel/analytics": "^2.0.1",
     "@vercel/speed-insights": "^2.0.0",
-    "ai": "^7.1.15",
+    "ai": "^7.1.18",
     "class-variance-authority": "^0.7.1",
     "cmdk": "^1.1.1",
     "cn": "^0.5.0",
